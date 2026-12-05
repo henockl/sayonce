@@ -185,3 +185,93 @@ class MarkerScanTest(ProjectCase):
         self.hook("PostToolUse", {"session_id": "hook-sess", "tool_name": "Read",
                                   "tool_response": {"content": "sayonce: recorded sy-1"}})
         self.assertEqual(self.turn(), [])
+
+
+class ScopedDeliveryTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.root, "src", "api"))
+        self.remember("Every handler validates its input with zod", "the API is public", "--path", "src/api")
+        self.remember("Run the tests with make check, not npm test", "make sets up the env", "--command", "npm test")
+        self.remember("Never push to main", "main is protected", "--command", "git push*")
+        self.remember("Write commit messages in English", "the team is international")
+
+    def edit(self, rel, tool="Write", sid="s-1", key="file_path"):
+        return self.hook("PreToolUse", {"session_id": sid, "tool_name": tool,
+                                        "tool_input": {key: os.path.join(self.root, rel)}})[1]
+
+    def bash(self, command, sid="s-1"):
+        return self.hook("PreToolUse", {"session_id": sid, "tool_name": "Bash",
+                                        "tool_input": {"command": command}})[1]
+
+    def reason(self, data):
+        self.assertIsNotNone(data)
+        hso = data["hookSpecificOutput"]
+        self.assertEqual(hso["permissionDecision"], "deny")
+        return hso["permissionDecisionReason"]
+
+    def test_edit_paused_once_per_rule_per_session(self):
+        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+            sid = "s-" + tool
+            reason = self.reason(self.edit("src/api/users.js", tool, sid, key))
+            self.assertIn("before this edit", reason)
+            self.assertIn("zod. Why: the API is public.", reason)
+            self.assertIn("(sy-1)", reason)
+            self.assertNotIn("violat", reason.lower())
+            self.assertIsNone(self.edit("src/api/users.js", tool, sid, key))
+            self.assertIsNone(self.edit("src/api/other.js", tool, sid, key))
+
+    def test_no_pause_elsewhere_or_for_everywhere_rules(self):
+        self.assertIsNone(self.edit("web/home.js"))
+        self.assertIsNone(self.edit("README.md"))
+        self.assertIsNone(self.bash("ls -la"))
+        self.assertIsNone(self.hook("PreToolUse", {"session_id": "s-1", "tool_name": "Read",
+                                                   "tool_input": {"file_path": os.path.join(self.root, "src/api/a.js")}})[1])
+
+    def test_native_load_counts_as_shown(self):
+        self.hook("InstructionsLoaded", {"session_id": "s-1", "load_reason": "path_glob_match",
+                                         "file_path": os.path.join(self.root, ".claude/rules/sayonce/src-api.md")})
+        self.assertIsNone(self.edit("src/api/users.js"))
+        self.hook("InstructionsLoaded", {"session_id": "s-2", "file_path": os.path.join(self.root, "CLAUDE.md")})
+        self.assertIsNotNone(self.edit("src/api/users.js", sid="s-2"))
+
+    def test_chained_command_one_pause(self):
+        reason = self.reason(self.bash("cd app && npm test && git push origin main"))
+        self.assertIn("before this command", reason)
+        self.assertIn("for `npm test`", reason)
+        self.assertIn("for `git push origin main`", reason)
+        self.assertIsNone(self.bash("cd app && npm test && git push origin main"))
+        self.assertIsNone(self.bash("npm test"))
+
+    def test_plain_sayonce_never_paused(self):
+        self.remember("Prefer sayonce list over reading files", "the CLI is the interface", "--command", "sayonce *")
+        data = self.bash("sayonce list")
+        self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")
+
+    def test_guard_wins(self):
+        self.remember("Rules in the store", "test", "--path", ".claude/sayonce/**", "--distinct")
+        reason = self.reason(self.edit(".claude/sayonce/rules/sy-1.json"))
+        self.assertIn("changes only through the sayonce CLI", reason)
+
+    def test_compact_resets(self):
+        self.reason(self.edit("src/api/users.js"))
+        self.assertIsNone(self.edit("src/api/users.js"))
+        self.hook("SessionStart", {"session_id": "s-1", "source": "compact"})
+        self.reason(self.edit("src/api/users.js"))
+        self.hook("SessionStart", {"session_id": "s-1", "source": "resume"})
+        self.assertIsNone(self.edit("src/api/users.js"))
+
+    def test_size_limit_keeps_the_rest_for_later(self):
+        from sayonce import MAX_INJECT_CHARS
+        for i in range(30):
+            self.remember("Handler rule number %d about %s" % (i, "x" * 120), "reason %d" % i,
+                          "--path", "src/api/**", "--distinct")
+        reason = self.reason(self.edit("src/api/a.js"))
+        self.assertLessEqual(len(reason), MAX_INJECT_CHARS)
+        second = self.reason(self.edit("src/api/a.js"))
+        self.assertNotEqual(reason, second)
+
+    def test_no_session_id_no_pause(self):
+        out, data = self.hook("PreToolUse", {"tool_name": "Write",
+                                             "tool_input": {"file_path": os.path.join(self.root, "src/api/x.js")}})
+        self.assertIsNone(data)

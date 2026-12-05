@@ -111,6 +111,23 @@ def render_all(paths, gate, rules=None):
     return sorted(want)
 
 
+_LINE_ID = re.compile(r", (sy-\d+)\)$")
+
+
+def is_rendered_file(paths, path):
+    full = os.path.realpath(path)
+    return full == paths.render_main or (full.startswith(paths.render_dir + os.sep) and full.endswith(".md"))
+
+
+def ids_in_file(path):
+    """The rule ids a generated file holds, read from the end of each rule line."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [m.group(1) for m in (_LINE_ID.search(l.rstrip()) for l in f) if m]
+    except OSError:
+        return []
+
+
 def where_rendered(paths, rec):
     """Which generated file holds this rule, relative to the root (or None)."""
     scope = rec.get("scope") or {}

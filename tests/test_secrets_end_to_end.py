@@ -66,3 +66,13 @@ class SecretsEndToEndTest(ProjectCase):
                                   "tool_response": {"stdout": merged.stdout + "\n" + canary_text}})
         self.assert_no_trace([fragment])
         self.assertEqual(json.loads(self.read(".claude/sayonce/local/sessions/s-1.json"))["turn"]["recorded"], ["sy-2"])
+
+    def test_phase_3_pause_keeps_nothing(self):
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        os.makedirs(os.path.join(self.root, "src"))
+        self.cli("remember", "--text", "Deploy the src tree with the release script only, never %s" % canary_text,
+                 "--why", "the release script signs the build and records it", "--path", "src")
+        out, data = self.hook("PreToolUse", {"session_id": "s-1", "tool_name": "Write",
+                                             "tool_input": {"file_path": os.path.join(self.root, "src/a.js")}})
+        self.assertIsNotNone(data)
+        self.assert_no_trace([fragment], out.stdout)

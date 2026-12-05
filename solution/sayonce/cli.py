@@ -72,6 +72,7 @@ def cmd_remember(args, paths, gate):
         "ends": args.ends, "ends_text": args.ends_text, "anchors": args.anchor,
         "instead": args.instead, "quote": args.quote,
     }
+    fields["paths"] = store.normalise_paths(paths.root, args.path)
     who = args.who or project.git_user_name(paths.root)
     sid = store.session_id()
     targets = list(dict.fromkeys(args.supersedes + ([args.merge] if args.merge else [])))

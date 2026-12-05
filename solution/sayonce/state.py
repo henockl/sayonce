@@ -102,3 +102,23 @@ def log_error(paths, gate, event, exc):
         store.append_line(paths, paths.errors, line, gate)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- rules shown this session (job 3)
+
+def shown(paths, session_id):
+    return set(load_session(paths, session_id).get("shown") or [])
+
+
+def mark_shown(paths, session_id, gate, ids):
+    def change(data):
+        current = data.setdefault("shown", [])
+        for rule_id in ids:
+            if rule_id not in current:
+                current.append(rule_id)
+    return update_session(paths, session_id, gate, change)
+
+
+def reset_shown(paths, session_id, gate):
+    """After compaction the conversation no longer holds the rules: show them again."""
+    return update_session(paths, session_id, gate, lambda data: data.update(shown=[]))

@@ -97,3 +97,20 @@ class TurnRecordTest(ProjectCase):
         state.start_turn(self.paths, "s-1", self.g, True)
         data = state.load_session(self.paths, "s-1")
         self.assertEqual(set(data["turn"]), {"started", "flagged", "recorded"})
+
+
+class ShownTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = store.Paths(self.root)
+        self.g = Gate(None, {})
+        state.ensure(self.paths, self.g)
+
+    def test_mark_reset_and_sessions_apart(self):
+        state.mark_shown(self.paths, "s-1", self.g, ["sy-1", "sy-2", "sy-1"])
+        state.mark_shown(self.paths, "s-2", self.g, ["sy-3"])
+        self.assertEqual(state.shown(self.paths, "s-1"), {"sy-1", "sy-2"})
+        self.assertEqual(state.shown(self.paths, "s-2"), {"sy-3"})
+        state.reset_shown(self.paths, "s-1", self.g)
+        self.assertEqual(state.shown(self.paths, "s-1"), set())
+        self.assertEqual(state.shown(self.paths, "s-2"), {"sy-3"})

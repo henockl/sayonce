@@ -64,6 +64,45 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
 - **P5. `InstructionsLoaded` matching: accepted.** Events are matched to rules by the rule
   file's path, never by `globs`.
 
+### Phase 3 decisions (2026-12-05)
+
+- **U29. Bash context arrives after the command.** A throwaway hook gave `PreToolUse`
+  `additionalContext` ("run the tests with make check, not npm test") on Bash. In two
+  headless runs Claude ran `npm test` first and mentioned the rule only in its summary.
+  Context on Bash is therefore too late for a command rule.
+- **The one-time pause extends to Bash.** Alternatives: context only (fails "before that
+  command"), or listing command rules at session start (more always-on text, and nothing
+  ties the rule to the moment). Chosen: the same pause as Edit/Write/NotebookEdit, under
+  the same conditions (not a breach, worded as context, once per rule per session); all
+  rules matching one command, every part of a chained command included, go in a single
+  pause; never for a plain `sayonce …` call.
+- **Read is left to Claude Code.** Path rules are rendered as `.claude/rules/` files, which
+  Claude Code loads natively on a matching Read, even when created mid-session (U4, U5).
+  Hook context on Read would show the rule twice. Alternative rejected: deliver on Read as
+  well and dedupe (impossible, because `PreToolUse` runs before the native load).
+- **`--path` normalisation.** A trailing slash or an existing folder becomes `<path>/**`;
+  an existing file stays as it is; a plain name that doesn't exist yet is stored as both
+  `<path>` and `<path>/**` (it could become either); an absolute path inside the root is made
+  relative; a path outside the root, or one containing `..`, is refused. Reason: the hook
+  and Claude Code's native loading must agree on what a scope matches.
+
+- **Finding from the scenario 3 run.** When Claude opens a generated rule file itself with Read
+  (`.claude/rules/sayonce/src-api.md`), the rules are in its context but no `InstructionsLoaded`
+  event marks them shown, so a later Edit or Write in that folder still gets its one pause. Harmless
+  (Claude retried unchanged) and left as is, because Read stays unhooked. A Read of a matching
+  source file loads the rule natively before the edit, and then no pause follows (checked).
+
+- **The "hook error" label is Claude Code's, not sayonce's.** A probe compared four ways a
+  `PreToolUse` hook can refuse a Write: JSON `permissionDecision: "deny"` (what sayonce uses),
+  exit code 2 with stderr, JSON deny with `suppressOutput`, and the older `decision: "block"`.
+  All four reached Claude as `PreToolUse:Write hook error: <reason>` with `is_error: true`;
+  exit code 2 also exposed the hook's command line. The JSON deny is kept as the cleanest. The
+  label can't be changed from the hook, so the reason's own wording carries "this is context".
+- **Rule files don't need opening.** In the first scenario 3 run Claude opened a generated rule
+  file itself. The `SessionStart` description now says sayonce's rules reach Claude automatically
+  on matching files and commands, and its files don't need to be opened; in the rerun Claude
+  opened none.
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the

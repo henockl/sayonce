@@ -1,0 +1,194 @@
+{
+ "_note": "split: [command, expected parts]; match: [pattern, part, expected]",
+ "split": [
+  [
+   "npm test",
+   [
+    "npm test"
+   ]
+  ],
+  [
+   "cd app && npm test",
+   [
+    "npm test"
+   ]
+  ],
+  [
+   "a || b; c | d",
+   [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  ],
+  [
+   "FOO=1 BAR=2 npm test",
+   [
+    "npm test"
+   ]
+  ],
+  [
+   "env A=1 sudo -u x npm test",
+   [
+    "npm test"
+   ]
+  ],
+  [
+   "sudo -E npm i",
+   [
+    "npm i"
+   ]
+  ],
+  [
+   "(cd x; npm test)",
+   [
+    "npm test"
+   ]
+  ],
+  [
+   "echo \"a && b\"",
+   [
+    "echo a && b"
+   ]
+  ],
+  [
+   "echo 'x; y' | grep x",
+   [
+    "echo x; y",
+    "grep x"
+   ]
+  ],
+  [
+   "$(npm bin)/jest x",
+   [
+    "npm bin",
+    "jest x"
+   ]
+  ],
+  [
+   "npm test 2>&1 | tail -5",
+   [
+    "npm test 2>&1",
+    "tail -5"
+   ]
+  ],
+  [
+   "npm test &> log.txt",
+   [
+    "npm test &> log.txt"
+   ]
+  ],
+  [
+   "make build &",
+   [
+    "make build"
+   ]
+  ],
+  [
+   "one\ntwo",
+   [
+    "one",
+    "two"
+   ]
+  ],
+  [
+   "/usr/local/bin/npm run build",
+   [
+    "npm run build"
+   ]
+  ],
+  [
+   "time nohup git push --force origin main",
+   [
+    "git push --force origin main"
+   ]
+  ],
+  [
+   "cd /tmp",
+   []
+  ],
+  [
+   "",
+   []
+  ],
+  [
+   "git commit -m \"fix (part 1)\"",
+   [
+    "git commit -m fix (part 1)"
+   ]
+  ]
+ ],
+ "match": [
+  [
+   "npm *",
+   "npm test",
+   true
+  ],
+  [
+   "npm *",
+   "npm",
+   true
+  ],
+  [
+   "Bash(npm *)",
+   "npm run build",
+   true
+  ],
+  [
+   "npm test",
+   "npm test",
+   true
+  ],
+  [
+   "npm test",
+   "npm test -- --watch",
+   true
+  ],
+  [
+   "npm test",
+   "npm testing",
+   false
+  ],
+  [
+   "npm",
+   "npmx install",
+   false
+  ],
+  [
+   "npm",
+   "npm i",
+   true
+  ],
+  [
+   "git push --force*",
+   "git push --force origin main",
+   true
+  ],
+  [
+   "git push --force*",
+   "git push origin main",
+   false
+  ],
+  [
+   "git push*",
+   "git pushx",
+   true
+  ],
+  [
+   "  npm   test ",
+   "npm test",
+   true
+  ],
+  [
+   "",
+   "npm test",
+   false
+  ],
+  [
+   "npm ?est",
+   "npm test",
+   true
+  ]
+ ]
+}

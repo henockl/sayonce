@@ -112,3 +112,189 @@ def overlaps(new, active):
                           "relation": "opposite" if opposite else "similar"})
     found.sort(key=lambda f: -f["score"])
     return found[:OVERLAP_MAX_CANDIDATES]
+
+
+# ---------------------------------------------------------------- globs (job 3)
+
+_GLOB_CACHE = {}
+
+
+def _glob_regex(pattern):
+    out, i, n = [], 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif c == "*":
+            out.append("[^/]*")
+            i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "{":
+            end = pattern.find("}", i)
+            if end == -1:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                alts = pattern[i + 1:end].split(",")
+                out.append("(?:%s)" % "|".join(_glob_regex(a) for a in alts))
+                i = end + 1
+        elif c == "[":
+            end = pattern.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pattern[i + 1:end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append("[%s]" % body.replace("\\", "\\\\"))
+                i = end + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    return "".join(out)
+
+
+def glob_match(pattern, rel_path):
+    """Root-relative glob match: ** (any depth, including none), *, ?, {a,b}, [...]."""
+    if not rel_path or rel_path.startswith("../") or rel_path.startswith("/"):
+        return False
+    pattern = pattern.strip().lstrip("/")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    rx = _GLOB_CACHE.get(pattern)
+    if rx is None:
+        rx = _GLOB_CACHE[pattern] = re.compile(_glob_regex(pattern) + r"\Z")
+    return bool(rx.match(rel_path))
+
+
+# ---------------------------------------------------------------- Bash commands (jobs 3, 4, 6)
+
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = ("time", "nohup", "command", "exec")
+_SUDO_ARG_OPTIONS = ("-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U")
+
+
+def _raw_parts(command):
+    """Split on && || ; | & newlines ( ) $( and backticks, outside quotes."""
+    parts, cur, quote, i, n = [], [], None, 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                cur.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            cur.append(c + command[i + 1])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+            cur.append(c)
+            i += 1
+            continue
+        if c == "&" and (i > 0 and command[i - 1] in "<>" or command[i + 1:i + 2] == ">"):
+            cur.append(c)  # a redirect such as 2>&1 or &>file, not a separator
+            i += 1
+            continue
+        if c in ";|&\n()`" or command.startswith("$(", i):
+            parts.append("".join(cur))
+            cur = []
+            i += 2 if command.startswith("$(", i) or command[i:i + 2] in ("&&", "||") else 1
+            continue
+        cur.append(c)
+        i += 1
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _strip_wrappers(words):
+    while words:
+        w = words[0]
+        if _ASSIGNMENT.match(w):
+            words = words[1:]
+        elif w == "env":
+            words = words[1:]
+            while words and (words[0].startswith("-") or _ASSIGNMENT.match(words[0])):
+                words = words[1:]
+        elif w == "sudo":
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                takes_arg = words[0] in _SUDO_ARG_OPTIONS
+                words = words[2:] if takes_arg else words[1:]
+        elif w in _WRAPPERS:
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def split_command(command):
+    """The simple commands inside a Bash command line, normalised ('npm test -- --watch')."""
+    import shlex
+    out = []
+    for raw in _raw_parts(command or ""):
+        try:
+            words = shlex.split(raw)
+        except ValueError:
+            words = raw.split()
+        words = _strip_wrappers(words)
+        if not words or words[0] == "cd":
+            continue
+        if "/" in words[0]:
+            words[0] = words[0].rsplit("/", 1)[-1] or words[0]
+        out.append(" ".join(words))
+    return out
+
+
+def command_match(pattern, part):
+    """`npm *` and `Bash(npm *)` alike; * spans spaces; no wildcard = exact or word prefix."""
+    pattern = (pattern or "").strip()
+    if pattern.startswith("Bash(") and pattern.endswith(")"):
+        pattern = pattern[5:-1].strip()
+    pattern = " ".join(pattern.split())
+    if not pattern:
+        return False
+    if "*" not in pattern and "?" not in pattern:
+        return part == pattern or part.startswith(pattern + " ")
+    if pattern.endswith(" *") and part == pattern[:-2]:
+        return True
+    rx = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
+    return bool(re.match(rx + r"\Z", part))
+
+
+# ---------------------------------------------------------------- which rules apply
+
+def _scoped_live(rules):
+    return [r for r in rules if r.get("status") in ("active", "stale")
+            and not (r.get("scope") or {}).get("always")]
+
+
+def rules_for_path(rules, rel_path):
+    return [r for r in _scoped_live(rules)
+            if any(glob_match(g, rel_path) for g in (r.get("scope") or {}).get("paths") or [])]
+
+
+def rules_for_command(rules, command):
+    """[(rule, the part it matched)] for every part of a (possibly chained) command."""
+    found, seen = [], set()
+    parts = split_command(command)
+    for r in _scoped_live(rules):
+        for part in parts:
+            if r["id"] not in seen and any(command_match(p, part)
+                                           for p in (r.get("scope") or {}).get("commands") or []):
+                found.append((r, part))
+                seen.add(r["id"])
+    return found

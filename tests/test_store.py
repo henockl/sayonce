@@ -190,3 +190,32 @@ class SupersedeMergeTest(ProjectCase):
         self.assertFalse(store.correct_session(self.paths, "sy-1", "hook-id", self.g))
         self.assertEqual(store.get_rule(self.paths, "sy-1")["history"][-1]["session"], "hook-id")
         self.assertEqual(self.read(".claude/sayonce/local/journal.jsonl"), before)
+
+
+class PathNormaliseTest(ProjectCase):
+    def norm(self, *given):
+        return store.normalise_paths(self.root, list(given))
+
+    def test_forms(self):
+        os.makedirs(os.path.join(self.root, "pages", "checkout"))
+        self.write("src/main.py", "x")
+        self.assertEqual(self.norm("pages/checkout"), ["pages/checkout/**"])
+        self.assertEqual(self.norm("pages/checkout/"), ["pages/checkout/**"])
+        self.assertEqual(self.norm("newdir/"), ["newdir/**"])
+        self.assertEqual(self.norm("src/main.py"), ["src/main.py"])
+        self.assertEqual(self.norm("not/yet"), ["not/yet", "not/yet/**"])
+        self.assertEqual(self.norm("./src/*.py"), ["src/*.py"])
+        self.assertEqual(self.norm(os.path.join(self.root, "pages", "checkout")), ["pages/checkout/**"])
+        self.assertEqual(self.norm(os.path.join(self.root, "src", "main.py")), ["src/main.py"])
+        self.assertEqual(self.norm("src/**", "src/**"), ["src/**"])
+
+    def test_refused(self):
+        for bad in (os.path.join(self.tmp, "elsewhere"), "../x", "src/../../x", ".", "./", "/"):
+            with self.assertRaises(store.UsageError, msg=bad):
+                self.norm(bad)
+
+    def test_cli_normalises(self):
+        os.makedirs(os.path.join(self.root, "web"))
+        out = self.cli("remember", "--text", "x rule", "--why", "y", "--path", "web", "--json")
+        self.assertEqual(json.loads(out.stdout)["rule"]["scope"]["paths"], ["web/**"])
+        self.assertEqual(self.cli("remember", "--text", "x", "--why", "y", "--path", "../up").returncode, 2)

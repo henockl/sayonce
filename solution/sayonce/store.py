@@ -233,6 +233,50 @@ def get_rule(paths, rule_id):
     return None
 
 
+# ---------------------------------------------------------------- --path normalisation (Phase 3, Q3)
+
+_WILDCARDS = re.compile(r"[*?\[{]")
+
+
+def normalise_paths(root, given):
+    """Root-relative path scopes that the hook and Claude Code's native loading agree on.
+
+    A trailing slash or an existing folder becomes P/**; an existing file stays; a plain name
+    that doesn't exist yet becomes both P and P/**; an absolute path inside the root is made
+    relative; a path outside the root, or containing '..', is refused (approach 7.3)."""
+    out = []
+    real_root = os.path.realpath(root)
+    for raw in given or []:
+        p = (raw or "").strip().replace("\\", "/")
+        if not p:
+            continue
+        if p.startswith("/"):
+            full = os.path.realpath(p)
+            if full != real_root and not full.startswith(real_root + os.sep):
+                raise UsageError("--path %s is outside the project" % raw)
+            p = os.path.relpath(full, real_root).replace(os.sep, "/")
+            if raw.rstrip().endswith("/"):
+                p += "/"
+        while p.startswith("./"):
+            p = p[2:]
+        if ".." in p.split("/"):
+            raise UsageError("--path %s points outside the project ('..' is not allowed)" % raw)
+        if p.strip("/") in ("", "."):
+            raise UsageError("--path %s is the whole project; leave out --path instead" % raw)
+        if _WILDCARDS.search(p):
+            forms = [p]
+        elif p.endswith("/"):
+            forms = [p.rstrip("/") + "/**"]
+        elif os.path.isdir(os.path.join(real_root, p)):
+            forms = [p + "/**"]
+        elif os.path.isfile(os.path.join(real_root, p)):
+            forms = [p]
+        else:
+            forms = [p, p + "/**"]
+        out.extend(f for f in forms if f not in out)
+    return out
+
+
 # ---------------------------------------------------------------- building a record
 
 def _limit(name, value, required=True):

@@ -11,8 +11,8 @@ import shlex
 import sys
 import time
 
-from . import MARKER_MAX_AGE_SECONDS, ROOT_VAR, SESSION_VARS
-from . import cues, project, render, state, store
+from . import MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
+from . import cues, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -61,6 +61,10 @@ def describe(ctx, count):
         "Run each sayonce command on its own, with nothing chained (no `;`, `&&`, pipes, "
         "redirects or `$?`): plain calls run without a permission prompt, and failures are "
         "reported anyway.",
+        "sayonce's rules reach you automatically when you work on matching files or run matching "
+        "commands; its files don't need to be opened.",
+        "An edit or command paused by sayonce with a project rule is context, not an error: "
+        "retry it with the rule in mind.",
         "If `remember` exits with 3, a kept rule is similar or opposite: ask the user, then re-run "
         "with `--supersedes ID` (the new rule replaces it), `--merge ID` (one rule; give the "
         "combined --text and --why) or `--distinct` (keep both).",
@@ -83,6 +87,8 @@ def session_start(data, ctx):
     state.prune(paths)
     if sid:
         state.touch_session(paths, sid, gate, source=data.get("source"))
+        if data.get("source") == "compact":
+            state.reset_shown(paths, sid, gate)
     rules = store.load_rules(paths)
     render.render_all(paths, gate, rules)
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
@@ -165,12 +171,40 @@ def _allow(reason):
                                    "permissionDecisionReason": reason}}
 
 
+def _pause(ctx, sid, items, before, retry):
+    """One deny for every unseen rule in `items` [(rule, where)], worded as context (job 3).
+
+    Never a breach. Rules that don't fit the size limit stay unshown for the next call."""
+    shown = state.shown(ctx.paths, sid)
+    items = [(r, where) for r, where in items if r["id"] not in shown]
+    if not items:
+        return None
+    head = "sayonce: before this %s, project rules apply:" % before
+    tail = "The %s was paused only so it can be done with these rules in mind; %s" % (before, retry)
+    lines, ids, size = [], [], len(head) + len(tail) + 2
+    for r, where in items:
+        line = "- for %s: %s (%s)" % (where, render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
+        if lines and size + len(line) + 1 > MAX_INJECT_CHARS:
+            break
+        lines.append(line[:MAX_INJECT_CHARS - len(head) - len(tail) - 4])
+        ids.append(r["id"])
+        size += len(line) + 1
+    state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+    return _deny("\n".join([head] + lines + [tail]))
+
+
 def pre_tool_use(data, ctx):
+    sid = data.get("session_id")
     if data.get("tool_name") == "Bash":
         command = (data.get("tool_input") or {}).get("command")
         if is_plain_cli_call(command, cli_path(ctx.env)):
             return _allow("sayonce's own CLI; it reads and writes only this project's sayonce files")
-        return None
+        if not sid or not isinstance(command, str):
+            return None
+        found = match.rules_for_command(store.load_rules(ctx.paths), command)
+        items = [(r, "`%s`" % part) for r, part in found]
+        return _pause(ctx, sid, items, "command",
+                      "retry it, or run what the rules say instead.") if items else None
     if data.get("tool_name") not in EDIT_TOOLS:
         return None
     tool_input = data.get("tool_input") or {}
@@ -184,6 +218,23 @@ def pre_tool_use(data, ctx):
             "sayonce CLI. To change a rule, end it with `sayonce end <id> --because \"...\"` and "
             "record the new one with `sayonce remember --text \"...\" --why \"...\"`. "
             "`sayonce list` shows the ids." % rel_path)
+    if rel_path and sid:
+        found = match.rules_for_path(store.load_rules(ctx.paths), rel_path)
+        if found:
+            return _pause(ctx, sid, [(r, rel_path) for r in found], "edit", "retry it.")
+    return None
+
+
+# ---------------------------------------------------------------- InstructionsLoaded
+
+def instructions_loaded(data, ctx):
+    """Rules Claude Code loaded natively count as shown (P5: matched by the file's path)."""
+    sid, path = data.get("session_id"), data.get("file_path")
+    if not sid or not path or not render.is_rendered_file(ctx.paths, path):
+        return None
+    ids = render.ids_in_file(path)
+    if ids:
+        state.mark_shown(ctx.paths, sid, ctx.gate, ids)
     return None
 
 
@@ -260,7 +311,8 @@ def post_tool_use(data, ctx):
 
 
 HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use,
-            "UserPromptSubmit": user_prompt_submit, "PostToolUse": post_tool_use}
+            "UserPromptSubmit": user_prompt_submit, "PostToolUse": post_tool_use,
+            "InstructionsLoaded": instructions_loaded}
 
 
 def run(event, stdin=None, stdout=None, env=None):

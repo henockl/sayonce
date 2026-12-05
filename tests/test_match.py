@@ -83,3 +83,39 @@ class ScopeTest(unittest.TestCase):
         same = "Use pnpm, not npm"
         self.assertEqual(match.overlaps(rule(same, paths("src/**"), "new"), [rule(same, paths("web/**"))]), [])
         self.assertEqual(len(match.overlaps(rule(same, paths("src/**"), "new"), [rule(same, paths("src/a/**"))])), 1)
+
+
+GLOBS = os.path.join(os.path.dirname(__file__), "fixtures", "globs.json")
+COMMANDS = os.path.join(os.path.dirname(__file__), "fixtures", "commands.json")
+
+
+class GlobAndCommandTest(unittest.TestCase):
+    def test_glob_table(self):
+        with open(GLOBS) as f:
+            for pattern, path, expected in json.load(f)["cases"]:
+                self.assertEqual(match.glob_match(pattern, path), expected, (pattern, path))
+
+    def test_split_table(self):
+        with open(COMMANDS) as f:
+            for command, expected in json.load(f)["split"]:
+                self.assertEqual(match.split_command(command), expected, command)
+
+    def test_command_pattern_table(self):
+        with open(COMMANDS) as f:
+            for pattern, part, expected in json.load(f)["match"]:
+                self.assertEqual(match.command_match(pattern, part), expected, (pattern, part))
+
+    def test_rules_for(self):
+        rules = [
+            {"id": "sy-1", "status": "active", "scope": {"always": False, "paths": ["src/api/**"]}},
+            {"id": "sy-2", "status": "active", "scope": {"always": False, "commands": ["npm test"]}},
+            {"id": "sy-3", "status": "active", "scope": {"always": True}},
+            {"id": "sy-4", "status": "ended", "scope": {"always": False, "paths": ["src/**"]}},
+            {"id": "sy-5", "status": "stale", "scope": {"always": False, "commands": ["git push*"]}},
+        ]
+        self.assertEqual([r["id"] for r in match.rules_for_path(rules, "src/api/x.js")], ["sy-1"])
+        self.assertEqual(match.rules_for_path(rules, "web/x.js"), [])
+        found = match.rules_for_command(rules, "cd app && npm test && git push origin main")
+        self.assertEqual([(r["id"], part) for r, part in found],
+                         [("sy-2", "npm test"), ("sy-5", "git push origin main")])
+        self.assertEqual(match.rules_for_command(rules, "ls -la"), [])
