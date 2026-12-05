@@ -10,7 +10,8 @@ import json
 import sys
 
 from . import EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, VERSION
-from . import match, project, render, state, store
+from . import GIT_END_TYPES
+from . import conditions, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 
@@ -62,6 +63,73 @@ def _overlap_report(args, found):
     return EXIT_OVERLAP
 
 
+def _prepare_ends(root, fields):
+    """Validate an end condition against the project, and record ends.base (Phase 4)."""
+    spec = fields.get("ends")
+    if not spec:
+        return
+    kind, _, value = spec.partition(":")
+    kind = kind.strip()
+    if kind in GIT_END_TYPES and not project.git_toplevel(root):
+        raise store.UsageError("--ends %s needs a git repository, and this folder isn't one" % kind)
+    if kind in ("path_exists", "path_missing") and value.strip():
+        fields["ends"] = "%s:%s" % (kind, store._relative(root, value, "--ends %s:" % kind))
+    if kind == "branch_merged":
+        fields["ends_base"] = conditions.default_base(root)
+
+
+def cmd_check(args, paths, gate):
+    """Run end conditions and anchor checks now; print what changed (approach 7.3)."""
+    state.ensure(paths, gate)
+    report = conditions.check_all(paths, gate)
+    render.render_all(paths, gate)
+    markers = (["sayonce: ended %s" % r["id"] for r, _ in report["ended"]]
+               + ["sayonce: stale %s" % i for i in report["newly_stale"]]
+               + ["sayonce: restored %s" % r["id"] for r in report["restored"]])
+    lines = notices(report)
+    if args.json:
+        print(json.dumps({"markers": markers, "changes": {
+            "ended": [{"id": r["id"], "reason": why} for r, why in report["ended"]],
+            "stale": [{"id": r["id"], "missing": m, "hints": h} for r, m, h in report["stale"]],
+            "restored": [r["id"] for r in report["restored"]],
+            "needs_person": [{"id": r["id"], "reason": why} for r, why in report["needs_person"]],
+            "manual": [r["id"] for r in report["manual"]]}}, ensure_ascii=False))
+        return EXIT_OK
+    for line in markers + (lines or ["nothing changed"]):
+        print(line)
+    return EXIT_OK
+
+
+def _short(rec):
+    return '"%s"' % render._sentence(rec["text"]).rstrip(".")
+
+
+def notices(report):
+    """Plain-text lines on what changed and what needs a person (SessionStart and check)."""
+    out = []
+    for rec, why in report["ended"]:
+        out.append("Ended: %s %s: %s." % (rec["id"], _short(rec), why))
+    for rec, missing, hints in report["stale"]:
+        parts = []
+        for a in missing:
+            h = hints.get(a)
+            parts.append("`%s`, which no longer exists%s" % (a, " (renamed to `%s` in %s)" % (h["to"], h["commit"]) if h else ""))
+        out.append("Flagged stale: %s %s refers to %s. Ask the user whether to update it "
+                   "(`sayonce remember ... --merge %s`) or end it (`sayonce end %s --because ...`)."
+                   % (rec["id"], _short(rec), "; ".join(parts), rec["id"], rec["id"]))
+    for rec in report["restored"]:
+        out.append("Restored: %s %s: what it refers to exists again." % (rec["id"], _short(rec)))
+    for rec, why in report["needs_person"]:
+        until = (rec.get("ends") or {}).get("text") or ""
+        out.append("Needs a person: %s %s (until %s): %s. Ask the user whether it has happened; "
+                   "it stays active until then." % (rec["id"], _short(rec), until, why))
+    for rec in report["manual"]:
+        out.append("Ended only by a person: %s %s (until %s). If you learn it has happened, ask the "
+                   "user, then `sayonce end %s --because ...`." % (rec["id"], _short(rec),
+                                                                 (rec.get("ends") or {}).get("text"), rec["id"]))
+    return out
+
+
 def cmd_remember(args, paths, gate):
     if args.supersedes and args.merge:
         raise store.UsageError("--supersedes and --merge can't be used together")
@@ -73,6 +141,12 @@ def cmd_remember(args, paths, gate):
         "instead": args.instead, "quote": args.quote,
     }
     fields["paths"] = store.normalise_paths(paths.root, args.path)
+    _prepare_ends(paths.root, fields)
+    anchors = store.normalise_anchors(paths.root, args.anchor)
+    for a in conditions.scope_anchors(paths.root, fields["paths"]):
+        if a not in anchors:
+            anchors.append(a)
+    fields["anchors"] = anchors
     who = args.who or project.git_user_name(paths.root)
     sid = store.session_id()
     targets = list(dict.fromkeys(args.supersedes + ([args.merge] if args.merge else [])))
@@ -202,6 +276,10 @@ def build_parser():
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_show)
 
+    c = sub.add_parser("check", help="run end conditions and anchor checks now")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_check)
+
     h = sub.add_parser("hook", help="internal: run a hook handler")
     h.add_argument("event")
     return p
@@ -217,11 +295,12 @@ def main(argv=None):
         return hooks.run(args.event)
     root = project.find_root()
     paths = store.Paths(root)
+    gate = Gate(root)
     try:
-        gate = Gate(root)
         return args.func(args, paths, gate)
     except store.UsageError as exc:
-        print("sayonce: %s" % exc, file=sys.stderr)
+        # Messages may quote the caller's input: they pass the secret gate like everything else.
+        print("sayonce: %s" % gate.scrub(str(exc))[0], file=sys.stderr)
         return EXIT_USAGE
     except SecretRefused as exc:
         print("sayonce: %s; nothing was written" % exc, file=sys.stderr)

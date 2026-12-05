@@ -69,3 +69,12 @@ def git_toplevel(start):
 def git_user_name(root):
     """Who said it: git user.name, else "user". Never the email (decision U21)."""
     return _git(["config", "user.name"], root) or "user"
+
+
+def git_status(args, cwd):
+    """Run git for its exit status: True (0), False (1), None (git missing, error, timeout)."""
+    try:
+        out = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(out.returncode)

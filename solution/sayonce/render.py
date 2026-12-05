@@ -32,7 +32,12 @@ def rule_line(rec):
     if rec.get("instead"):
         parts.append("Instead: " + _sentence(rec["instead"]))
     if rec.get("status") == "stale":
-        parts.append("(Flagged stale: something it refers to has moved.)")
+        missing = next((h.get("missing") for h in reversed(rec.get("history") or [])
+                        if h.get("event") == "stale"), None)
+        if missing:
+            parts.append("(Flagged stale: %s no longer exists.)" % ", ".join(missing))
+        else:
+            parts.append("(Flagged stale: something it refers to has moved.)")
     return "- %s (%s, %s, %s)" % (" ".join(parts), rec.get("who") or "user",
                                    (rec.get("when") or "")[:10], rec["id"])
 

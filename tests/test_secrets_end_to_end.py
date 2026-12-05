@@ -25,7 +25,8 @@ class SecretsEndToEndTest(ProjectCase):
                 if field == "--ends-text":
                     argv += ["--ends", "manual"]
                 out = self.cli(*argv)
-                self.assertIn(out.returncode, (0, 4), (name, field, out.stderr))
+                allowed = (0, 2, 4) if field == "--anchor" else (0, 4)  # anchors must be existing paths
+                self.assertIn(out.returncode, allowed, (name, field, out.stderr))
                 outputs.append(out.stdout + out.stderr)
         self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
         self.assert_no_trace([c[2] for c in canaries()], "\n".join(outputs))
@@ -76,3 +77,17 @@ class SecretsEndToEndTest(ProjectCase):
                                              "tool_input": {"file_path": os.path.join(self.root, "src/a.js")}})
         self.assertIsNotNone(data)
         self.assert_no_trace([fragment], out.stdout)
+
+    def test_phase_4_paths(self):
+        import subprocess
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        self.git_init()
+        os.makedirs(os.path.join(self.root, "legacy"))
+        self.cli("remember", "--text", "Do not edit the legacy importer at all", "--why", "it is being removed soon",
+                 "--ends", "path_missing:legacy", "--ends-text", "the importer and %s are gone" % canary_text)
+        self.cli("remember", "--text", "Keep the old flow", "--why", "for now", "--ends", "branch_merged:%s" % canary_text)
+        self.cli("remember", "--text", "Keep it", "--why", "for now", "--anchor", canary_text)
+        os.rmdir(os.path.join(self.root, "legacy"))
+        out, data = self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
+        check = self.cli("check")
+        self.assert_no_trace([fragment], out.stdout + check.stdout + check.stderr)

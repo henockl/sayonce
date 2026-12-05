@@ -103,6 +103,26 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
   on matching files and commands, and its files don't need to be opened; in the rerun Claude
   opened none.
 
+### Phase 4 decisions (2026-12-05)
+
+- **The `session` end type is dropped.** Session-only rules (`--session`, Phase 7a) are the one
+  design for "just for now". Until 7a, `--ends session` is refused with a note saying so.
+  Alternative rejected: ending a ledger rule at the next session start, which would have kept two
+  designs for the same thing.
+- **`ends.base` for `branch_merged`.** The default branch's commit is recorded with the rule, and
+  the branch counts as merged only when its tip (local, or `origin/<branch>`) is reachable from
+  the default branch and wasn't already reachable from that base. Without it, a branch created
+  with no commits would end the rule as soon as it's recorded. sayonce never fetches: a merge made
+  on the remote is seen after a pull. A deleted branch counts as merged if a merge commit naming it
+  is in the default branch's history. A squash merge, or a deleted branch with no such commit,
+  becomes a manual check: the `SessionStart` notice asks the user, and the rule stays active
+  until answered. Alternative rejected: guessing from PR-style commit titles.
+- **Anchors are paths only.** Explicit `--anchor` values, plus the fixed part of each path-scope
+  pattern up to its first wildcard, in whole segments (`src/**/*.test.ts` anchors `src`;
+  `**/*.md` gets none), kept only if it exists when recorded. A missing anchor flags the rule
+  stale with a rename hint from git history; it is never deleted. Package scripts, make targets
+  and symbols wait for P2: each needs its own parsing, and a wrong stale flag is noise.
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the

@@ -23,7 +23,8 @@ class SessionStartTest(ProjectCase):
         ctx = data["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertLessEqual(len(ctx), MAX_INJECT_CHARS)
-        self.assertIn("never by hand", ctx)
+        self.assertIn("change only through the CLI", ctx)
+        self.assertIn("don't need to be opened", ctx)
         self.assertIn("bin/sayonce", ctx)
 
     def test_creates_store_and_session_state(self):
@@ -275,3 +276,100 @@ class ScopedDeliveryTest(ProjectCase):
         out, data = self.hook("PreToolUse", {"tool_name": "Write",
                                              "tool_input": {"file_path": os.path.join(self.root, "src/api/x.js")}})
         self.assertIsNone(data)
+
+
+class EndAndStaleAtStartTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.g("checkout", "-q", "-b", "main")
+        self.write("pages/checkout/index.js", "x")
+        self.write("src/api/v1/h.js", "x")
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", "init")
+        self.g("checkout", "-q", "-b", "redesign")
+        self.write("pages/checkout/new.js", "y")
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", "redesign")
+        self.g("checkout", "-q", "main")
+
+    def g(self, *args):
+        out = subprocess.run(["git"] + list(args), cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def start(self, sid="s-1"):
+        out, data = self.hook("SessionStart", {"session_id": sid, "source": "startup"})
+        return data["systemMessage"], data["hookSpecificOutput"]["additionalContext"]
+
+    def test_merge_ends_rule_once(self):
+        self.remember("Leave pages/checkout alone", "the redesign rewrites it", "--path", "pages/checkout",
+                      "--ends", "branch_merged:redesign", "--ends-text", "the redesign is merged")
+        msg, ctx = self.start()
+        self.assertEqual(msg, "sayonce: 1 rule kept")
+        self.assertNotIn("Since last session", ctx)
+        self.g("merge", "-q", "--no-ff", "--no-edit", "redesign")
+        msg, ctx = self.start("s-2")
+        self.assertEqual(msg, "sayonce: 0 rules kept · ended: sy-1")
+        self.assertIn('Ended: sy-1 "Leave pages/checkout alone": branch redesign was merged into main', ctx)
+        self.assertFalse(self.exists(".claude/rules/sayonce"))
+        self.assertTrue(self.exists(".claude/sayonce/archive/sy-1.json"))
+        last = json.loads(self.read(".claude/sayonce/archive/sy-1.json"))["history"][-1]
+        self.assertEqual((last["event"], last["by"], last["auto"]), ("ended", "sayonce", True))
+        msg, ctx = self.start("s-3")
+        self.assertNotIn("sy-1", msg + ctx)
+
+    def test_stale_with_hint_then_restored(self):
+        self.remember("Handlers log the request id", "support needs it", "--path", "src/api/v1/**")
+        self.assertEqual(json.loads(self.cli("show", "sy-1", "--json").stdout)["anchors"], ["src/api/v1"])
+        self.g("mv", "src/api/v1", "src/api/v2")
+        self.g("commit", "-q", "-m", "rename")
+        msg, ctx = self.start()
+        self.assertIn("stale: sy-1", msg)
+        self.assertIn("`src/api/v1`, which no longer exists (renamed to `src/api/v2` in", ctx)
+        self.assertIn("(Flagged stale: src/api/v1 no longer exists.)", self.read(".claude/rules/sayonce/src-api-v1.md"))
+        msg, ctx = self.start("s-2")
+        self.assertIn("stale: sy-1", msg)  # repeats until a person resolves it
+        self.g("mv", "src/api/v2", "src/api/v1")
+        self.g("commit", "-q", "-m", "back")
+        msg, ctx = self.start("s-3")
+        self.assertIn("Restored: sy-1", ctx)
+        self.assertNotIn("Flagged stale", self.read(".claude/rules/sayonce/src-api-v1.md"))
+
+    def test_needs_person_and_manual(self):
+        self.remember("Leave pages/checkout alone", "the redesign rewrites it", "--path", "pages/checkout",
+                      "--ends", "branch_merged:redesign", "--ends-text", "the redesign is merged")
+        self.remember("Payments are frozen", "an audit is running", "--ends", "manual",
+                      "--ends-text", "the audit is done")
+        self.g("merge", "-q", "--squash", "redesign")
+        self.g("commit", "-q", "-m", "Redesign (#3)")
+        self.g("branch", "-q", "-D", "redesign")
+        msg, ctx = self.start()
+        self.assertIn("to confirm: sy-1", msg)
+        self.assertIn("Needs a person: sy-1", ctx)
+        self.assertIn("it stays active until then", ctx)
+        self.assertIn('Ended only by a person: sy-2 "Payments are frozen" (until the audit is done)', ctx)
+        self.assertTrue(self.exists(".claude/sayonce/rules/sy-1.json"))
+
+    def test_many_notices_fit_the_budget(self):
+        from sayonce import MAX_INJECT_CHARS
+        for i in range(40):
+            self.remember("Frozen area number %d %s" % (i, "q" * 60), "audit %d" % i, "--ends", "manual",
+                          "--ends-text", "the audit %d is done" % i, "--distinct")
+        msg, ctx = self.start()
+        self.assertLessEqual(len(ctx), MAX_INJECT_CHARS)
+        self.assertIn("more: `sayonce check`", ctx)
+        self.assertIn("Run each sayonce command on its own", ctx)
+
+    def test_two_starts_end_once(self):
+        self.remember("Leave pages/checkout alone", "the redesign rewrites it", "--path", "pages/checkout",
+                      "--ends", "branch_merged:redesign")
+        self.g("merge", "-q", "--no-ff", "--no-edit", "redesign")
+        import sys
+        from helpers import BIN
+        procs = [subprocess.Popen([sys.executable, BIN, "hook", "SessionStart"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, cwd=self.root,
+                                  env=clean_env(CLAUDE_PROJECT_DIR=self.root)) for _ in range(3)]
+        for i, p in enumerate(procs):
+            p.communicate(json.dumps({"session_id": "c-%d" % i, "source": "startup"}))
+        history = json.loads(self.read(".claude/sayonce/archive/sy-1.json"))["history"]
+        self.assertEqual([h["event"] for h in history].count("ended"), 1)

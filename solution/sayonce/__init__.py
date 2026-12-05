@@ -12,9 +12,11 @@ SESSION_VARS = ("SAYONCE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")  # read in this 
 
 # Rule records (approach 7.2).
 KINDS = ("decision", "rule", "learned", "constraint")
-END_TYPES = ("date", "session", "branch_merged", "branch_exists", "tag_exists",
-             "path_exists", "path_missing", "file_contains", "file_lacks", "manual")
-END_TYPES_WITHOUT_VALUE = ("session", "manual")
+END_TYPES = ("date", "branch_merged", "branch_exists", "tag_exists",
+             "path_exists", "path_missing", "manual")
+END_TYPES_LATER = ("file_contains", "file_lacks")  # P2: refused until supported
+END_TYPES_WITHOUT_VALUE = ("manual",)
+GIT_END_TYPES = ("branch_merged", "branch_exists", "tag_exists")
 STATUSES = ("active", "stale", "ended", "superseded")
 TEXT_MAX = 200
 QUOTE_MAX = 300

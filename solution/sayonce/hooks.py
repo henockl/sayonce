@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
-from . import cues, match, project, render, state, store
+from . import conditions, cues, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -43,34 +43,40 @@ def cli_path(env):
 
 # ---------------------------------------------------------------- SessionStart
 
-def describe(ctx, count):
-    """What Claude is told at session start: facts, not orders (hooks reference)."""
+def describe(ctx, count, notice_lines=()):
+    """What Claude is told at session start: facts, not orders (hooks reference). Notices on
+    what changed come first; the fixed description is kept short so they fit the budget."""
     cli = cli_path(ctx.env)
-    lines = [
-        "sayonce keeps this project's decisions and rules, with who said them, when, and why.",
-        "Rules that apply everywhere are in .claude/rules/sayonce.md; path-scoped ones are in "
-        ".claude/rules/sayonce/ and load when matching files are opened. Full records are in "
-        ".claude/sayonce/rules/.",
-        "Those files change only through the sayonce CLI, never by hand; edits to them are "
-        "refused. The CLI is `sayonce` on PATH, also at %s." % cli,
-        "Commands: `sayonce remember --text \"<rule>\" --why \"<reason>\"` records a rule "
-        "(add `--path GLOB` to scope it to files, `--ends TYPE:VALUE` for when it stops applying, "
-        "e.g. date:2026-12-31, branch_merged:<branch>, path_missing:<path>; `--instead \"...\"` only "
-        "for an alternative the rule text doesn't already state; `--quote \"<the user's words>\"`). "
-        "`sayonce end <id> --because \"...\"` ends one. `sayonce list` shows them.",
-        "Run each sayonce command on its own, with nothing chained (no `;`, `&&`, pipes, "
-        "redirects or `$?`): plain calls run without a permission prompt, and failures are "
-        "reported anyway.",
-        "sayonce's rules reach you automatically when you work on matching files or run matching "
-        "commands; its files don't need to be opened.",
-        "An edit or command paused by sayonce with a project rule is context, not an error: "
-        "retry it with the rule in mind.",
+    fixed = [
+        "sayonce keeps this project's rules with who said them, when and why. They reach you "
+        "automatically: everywhere-rules in .claude/rules/sayonce.md, folder rules when you work on "
+        "matching files, command rules before matching commands; its files don't need to be opened "
+        "and change only through the CLI (`sayonce`, also at %s)." % cli,
+        "`sayonce remember --text \"<rule>\" --why \"<reason>\" --quote \"<user's words>\"` records "
+        "one; add `--path GLOB` for some files, `--command PAT` for a command, `--ends TYPE:VALUE` "
+        "(date:YYYY-MM-DD, branch_merged:<branch>, path_missing:<path>, manual) for when it stops "
+        "applying, `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
+        "--because \"...\"`, `sayonce list`, `sayonce check`.",
+        "Run each sayonce command on its own, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): "
+        "plain calls need no permission prompt.",
         "If `remember` exits with 3, a kept rule is similar or opposite: ask the user, then re-run "
-        "with `--supersedes ID` (the new rule replaces it), `--merge ID` (one rule; give the "
-        "combined --text and --why) or `--distinct` (keep both).",
+        "with `--supersedes ID`, `--merge ID` (combined --text and --why) or `--distinct`.",
+        "An edit or command paused by sayonce with a rule is context, not an error: retry it with "
+        "the rule in mind.",
         "Rules kept now: %d." % count,
     ]
-    return "\n".join(lines)
+    text = "\n".join(fixed)
+    if not notice_lines:
+        return text
+    room = MAX_INJECT_CHARS - len(text) - 40
+    shown, used = [], 0
+    for i, line in enumerate(notice_lines):
+        if used + len(line) + 1 > room:
+            shown.append("... and %d more: `sayonce check`." % (len(notice_lines) - i))
+            break
+        shown.append(line)
+        used += len(line) + 1
+    return "Since last session:\n" + "\n".join(shown) + "\n\n" + text
 
 
 def session_start(data, ctx):
@@ -89,13 +95,28 @@ def session_start(data, ctx):
         state.touch_session(paths, sid, gate, source=data.get("source"))
         if data.get("source") == "compact":
             state.reset_shown(paths, sid, gate)
+    report = None
+    try:
+        report = conditions.check_all(paths, gate)
+    except Exception as exc:  # a broken condition never blocks the session
+        state.log_error(paths, gate, "SessionStart.conditions", exc)
     rules = store.load_rules(paths)
     render.render_all(paths, gate, rules)
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
+    from .cli import notices
+    lines = notices(report) if report else []
+    summary = "sayonce: %d rule%s kept" % (count, "" if count == 1 else "s")
+    if report:
+        if report["ended"]:
+            summary += " · ended: " + ", ".join(r["id"] for r, _ in report["ended"])
+        if report["stale"]:
+            summary += " · stale: " + ", ".join(r["id"] for r, _, _ in report["stale"])
+        if report["needs_person"]:
+            summary += " · to confirm: " + ", ".join(r["id"] for r, _ in report["needs_person"])
     return {
-        "systemMessage": "sayonce: %d rule%s kept" % (count, "" if count == 1 else "s"),
+        "systemMessage": summary,
         "hookSpecificOutput": {"hookEventName": "SessionStart",
-                               "additionalContext": describe(ctx, count)},
+                               "additionalContext": describe(ctx, count, lines)},
     }
 
 
@@ -114,7 +135,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 

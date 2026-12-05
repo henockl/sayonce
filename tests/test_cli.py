@@ -136,3 +136,44 @@ class OverlapCliTest(ProjectCase):
         self.remember("Use pnpm, not npm", "lockfile", "--path", "web/**")
         out = self.cli("remember", "--text", "Use pnpm, not npm", "--why", "lockfile", "--path", "api/**")
         self.assertEqual(out.returncode, 0, out.stdout)
+
+
+class CheckAndEndsCliTest(ProjectCase):
+    def test_check_reports_and_marks(self):
+        import os
+        import subprocess
+        self.git_init()
+        os.makedirs(os.path.join(self.root, "legacy"))
+        self.remember("Don't edit legacy", "it is being deleted", "--ends", "path_missing:legacy")
+        self.assertEqual(self.cli("check").stdout.strip(), "nothing changed")
+        os.rmdir(os.path.join(self.root, "legacy"))
+        out = self.cli("check")
+        self.assertEqual(out.stdout.splitlines()[0], "sayonce: ended sy-1")
+        self.assertIn("legacy no longer exists", out.stdout)
+        data = json.loads(self.cli("check", "--json").stdout)
+        self.assertEqual(data["markers"], [])
+
+    def test_end_validation(self):
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--ends", "branch_merged:x").returncode, 2)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--ends", "session").returncode, 2)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--ends", "file_lacks:x").returncode, 2)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--ends", "path_missing:../x").returncode, 2)
+        out = self.cli("remember", "--text", "a", "--why", "b", "--ends", "path_missing:./old/", "--json")
+        self.assertEqual(json.loads(out.stdout)["rule"]["ends"]["value"], "old")
+
+    def test_anchor_validation_and_base(self):
+        import subprocess
+        self.git_init()
+        self.write("src/a.js", "x")
+        subprocess.run(["git", "add", "-A"], cwd=self.root)
+        subprocess.run(["git", "commit", "-q", "-m", "i"], cwd=self.root)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--anchor", "nope").returncode, 2)
+        out = self.cli("remember", "--text", "a", "--why", "b", "--anchor", "src/a.js", "--path", "src/**/*.js",
+                       "--ends", "branch_merged:x", "--json")
+        rule = json.loads(out.stdout)["rule"]
+        self.assertEqual(rule["anchors"], ["src/a.js", "src"])
+        self.assertEqual(len(rule["ends"]["base"]), 40)
+
+    def test_check_is_allowed_as_a_plain_call(self):
+        out, data = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sayonce check"}})
+        self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")

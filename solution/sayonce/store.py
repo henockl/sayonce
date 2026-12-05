@@ -11,8 +11,8 @@ import re
 import tempfile
 import time
 
-from . import (END_TYPES, END_TYPES_WITHOUT_VALUE, KINDS, QUOTE_MAX, SESSION_VARS, STATUSES,
-               TEXT_MAX)
+from . import (END_TYPES, END_TYPES_LATER, END_TYPES_WITHOUT_VALUE, KINDS, QUOTE_MAX, SESSION_VARS,
+               STATUSES, TEXT_MAX)
 from .redact import Gate, SecretRefused
 
 ID_RE = re.compile(r"^sy-(\d+)$")
@@ -238,6 +238,39 @@ def get_rule(paths, rule_id):
 _WILDCARDS = re.compile(r"[*?\[{]")
 
 
+def _relative(root, raw, what):
+    """A root-relative path from user input; refused if outside the root or using '..'."""
+    real_root = os.path.realpath(root)
+    p = (raw or "").strip().replace("\\", "/")
+    if p.startswith("/"):
+        full = os.path.realpath(p)
+        if full != real_root and not full.startswith(real_root + os.sep):
+            raise UsageError("%s %s is outside the project" % (what, raw))
+        p = os.path.relpath(full, real_root).replace(os.sep, "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if ".." in p.split("/"):
+        raise UsageError("%s %s points outside the project ('..' is not allowed)" % (what, raw))
+    p = p.rstrip("/")
+    if p in ("", "."):
+        raise UsageError("%s %s is the whole project" % (what, raw))
+    return p
+
+
+def normalise_anchors(root, given):
+    """--anchor values: existing root-relative paths (Phase 4, Q3)."""
+    out = []
+    for raw in given or []:
+        if not (raw or "").strip():
+            continue
+        p = _relative(root, raw, "--anchor")
+        if not os.path.exists(os.path.join(root, p)):
+            raise UsageError("--anchor %s doesn't exist; anchors are paths the rule refers to" % raw)
+        if p not in out:
+            out.append(p)
+    return out
+
+
 def normalise_paths(root, given):
     """Root-relative path scopes that the hook and Claude Code's native loading agree on.
 
@@ -294,6 +327,11 @@ def parse_ends(spec, text=None):
         return None
     kind, _, value = spec.partition(":")
     kind, value = kind.strip(), value.strip()
+    if kind == "session":
+        raise UsageError("--ends session isn't supported: rules meant only for this session will "
+                         "come as session-only rules; for now, end the rule with `sayonce end`")
+    if kind in END_TYPES_LATER:
+        raise UsageError("--ends %s isn't supported yet" % kind)
     if kind not in END_TYPES:
         raise UsageError("--ends type must be one of: %s" % ", ".join(END_TYPES))
     if kind not in END_TYPES_WITHOUT_VALUE and not value:
@@ -303,8 +341,13 @@ def parse_ends(spec, text=None):
             datetime.date.fromisoformat(value)
         except ValueError:
             raise UsageError("--ends date:VALUE needs a date as YYYY-MM-DD")
-    return {"type": kind, "value": value or None,
-            "text": (text or "").strip() or ("%s %s" % (kind.replace("_", " "), value)).strip()}
+    return {"type": kind, "value": value or None, "text": (text or "").strip() or _ENDS_WORDS[kind] % value}
+
+
+# Default wording for an end condition when none is given ("Until: <text>.").
+_ENDS_WORDS = {"date": "%s", "branch_merged": "%s is merged", "branch_exists": "branch %s exists",
+               "tag_exists": "tag %s exists", "path_exists": "%s exists", "path_missing": "%s is removed",
+               "manual": "someone ends it%.0s"}
 
 
 def build_rule(fields, gate, who, session):
@@ -322,6 +365,8 @@ def build_rule(fields, gate, who, session):
     always = not (paths_ or commands or keywords)
     instead = _limit("instead", fields.get("instead"), required=False) or None
     ends = parse_ends(fields.get("ends"), fields.get("ends_text"))
+    if ends and fields.get("ends_base") and ends["type"] == "branch_merged":
+        ends["base"] = fields["ends_base"]
     if fields.get("ends_text") and not ends:
         raise UsageError("--ends-text needs --ends TYPE:VALUE")
 
@@ -330,8 +375,11 @@ def build_rule(fields, gate, who, session):
     if quote and len(quote) > QUOTE_MAX:
         quote = quote[:QUOTE_MAX - 1].rstrip() + "…"
     if ends:
+        base = ends.get("base")
         ends = {"type": ends["type"], "value": c(ends["value"]) if ends["value"] else None,
                 "text": c(ends["text"])}
+        if base:
+            ends["base"] = base
     who = c((who or "user").strip()) or "user"
     at = now()
     entry = {"at": at, "event": "created", "by": who}
@@ -466,6 +514,45 @@ def correct_session(paths, rule_id, session, gate):
     last["session"] = session
     save_rule(paths, rec, gate, "session", journal=False)
     return True
+
+
+def auto_end(paths, rule_id, reason, gate):
+    """End a rule whose end condition is met (job 2). Idempotent: None if already ended."""
+    with lock(paths, os.path.join(paths.rules, rule_id + ".json")):
+        rec = get_rule(paths, rule_id)
+        if not rec or rec.get("status") not in ("active", "stale"):
+            return None
+        prev = _copy(rec)
+        rec["status"] = "ended"
+        rec.setdefault("history", []).append(
+            {"at": now(), "event": "ended", "by": "sayonce", "because": gate.clean(reason), "auto": True})
+        save_rule(paths, rec, gate, "ended", prev)
+        return rec
+
+
+def mark_stale(paths, rule_id, missing, hints, gate):
+    rec = get_rule(paths, rule_id)
+    if not rec or rec.get("status") != "active":
+        return None
+    prev = _copy(rec)
+    rec["status"] = "stale"
+    entry = {"at": now(), "event": "stale", "by": "sayonce", "missing": list(missing)}
+    if hints:
+        entry["hints"] = hints
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "stale", prev)
+    return rec
+
+
+def restore(paths, rule_id, gate):
+    rec = get_rule(paths, rule_id)
+    if not rec or rec.get("status") != "stale":
+        return None
+    prev = _copy(rec)
+    rec["status"] = "active"
+    rec.setdefault("history", []).append({"at": now(), "event": "restored", "by": "sayonce"})
+    save_rule(paths, rec, gate, "restored", prev)
+    return rec
 
 
 def end_rule(paths, rule_id, because, gate, who, session):

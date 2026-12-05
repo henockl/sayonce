@@ -42,8 +42,8 @@ class ValidationTest(ProjectCase):
 
     def test_ends(self):
         self.assertEqual(self.build(ends="branch_merged:redesign")["ends"]["value"], "redesign")
-        self.assertIsNone(self.build(ends="session")["ends"]["value"])
-        for bad in ("someday:soon", "date:next week", "path_missing:"):
+        self.assertIsNone(self.build(ends="manual")["ends"]["value"])
+        for bad in ("someday:soon", "date:next week", "path_missing:", "session", "file_contains:x"):
             with self.assertRaises(store.UsageError):
                 self.build(ends=bad)
 
@@ -219,3 +219,26 @@ class PathNormaliseTest(ProjectCase):
         out = self.cli("remember", "--text", "x rule", "--why", "y", "--path", "web", "--json")
         self.assertEqual(json.loads(out.stdout)["rule"]["scope"]["paths"], ["web/**"])
         self.assertEqual(self.cli("remember", "--text", "x", "--why", "y", "--path", "../up").returncode, 2)
+
+
+class AutoEndStaleTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = store.Paths(self.root)
+        self.g = Gate(None, {})
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+
+    def test_auto_end_idempotent(self):
+        rec = store.auto_end(self.paths, "sy-1", "the date has passed", self.g)
+        self.assertEqual(rec["history"][-1]["by"], "sayonce")
+        self.assertIsNone(store.auto_end(self.paths, "sy-1", "again", self.g))
+        self.assertTrue(self.exists(".claude/sayonce/archive/sy-1.json"))
+
+    def test_stale_and_restore(self):
+        rec = store.mark_stale(self.paths, "sy-1", ["src/v1"], {"src/v1": {"to": "src/v2", "commit": "abc"}}, self.g)
+        self.assertEqual(rec["status"], "stale")
+        self.assertIsNone(store.mark_stale(self.paths, "sy-1", ["x"], {}, self.g))
+        self.assertTrue(self.exists(".claude/sayonce/rules/sy-1.json"))
+        self.assertEqual(store.restore(self.paths, "sy-1", self.g)["status"], "active")
+        ops = [json.loads(l)["op"] for l in self.read(".claude/sayonce/local/journal.jsonl").splitlines()]
+        self.assertEqual(ops[-2:], ["stale", "restored"])
