@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 
-from helpers import ProjectCase
+from helpers import ProjectCase, canaries
 from sayonce import failures, state, store
 from sayonce.redact import Gate
 
@@ -190,3 +190,84 @@ class PipedFailureTest(ProjectCase):
         line = data["hookSpecificOutput"]["additionalContext"]
         self.assertIn("`python -m pytest` failed (/usr/bin/python3: No module named pytest)", line)
         self.assertNotIn("pipefail", line)
+
+
+class NeedsEnvTest(ProjectCase):
+    """Phase 8: the same command works with variables set in front of it (user's conditions 1-2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.write("src/app.js", "x\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-qm", "i"], cwd=self.root, check=True)
+        self.paths, self.g = store.Paths(self.root), Gate(self.root)
+        state.ensure(self.paths, self.g)
+
+    def pair(self, ok, fail="npm run e2e"):
+        failures.record_failure(self.paths, self.g, "s", fail, "Exit code 1\nError: connect ECONNREFUSED 127.0.0.1:4010")
+        return failures.take_pair(self.paths, self.g, "s", ok)
+
+    def test_common_value_under_a_plain_name_is_kept(self):
+        p = self.pair("MOCK_PAYMENTS=1 npm run e2e")
+        self.assertEqual(p["kind"], "needs_env")
+        line = failures.proposal(p, [])
+        self.assertIn('--text "Run npm run e2e with MOCK_PAYMENTS=1 set"', line)
+        self.assertIn('--command "npm run e2e" --instead "run MOCK_PAYMENTS=1 npm run e2e"', line)
+        self.assertNotIn('--check-command "', line)  # checks ignore variables: it would stop the fix too
+
+    def test_common_values_list(self):
+        for value in ("true", "test", "8080", "localhost:5432", "production"):
+            self.assertEqual(failures.env_shown("APP_MODE", value), ("APP_MODE=%s" % value, True), value)
+
+    def test_secret_name_keeps_only_the_name(self):
+        secret = canaries()[0][1]
+        p = self.pair("API_TOKEN=%s npm run e2e" % secret)
+        self.assertEqual(p["kind"], "needs_env")
+        line = failures.proposal(p, [])
+        self.assertIn("API_TOKEN (value not stored)", line)
+        self.assertIn('--instead "set API_TOKEN (value not stored) first, then run npm run e2e"', line)
+        self.assertNotIn(canaries()[0][2], line + json.dumps(state.load_session(self.paths, "s")))
+        # A secret-looking name keeps only the name even with a common value.
+        self.assertEqual(failures.env_shown("DB_PASSWORD", "postgres")[1], False)
+        self.assertEqual(failures.env_shown("API_TOKEN", "1")[1], False)
+
+    def test_random_value_under_a_harmless_name_keeps_only_the_name(self):
+        p = self.pair("MODE=x7Kq9Lm2Pz npm run e2e")
+        line = failures.proposal(p, [])
+        self.assertIn("MODE (value not stored)", line)
+        self.assertNotIn("x7Kq9Lm2Pz", line)
+
+    def test_pairs_only_with_added_variables(self):
+        self.assertIsNone(self.pair("npm run e2e"))  # the same command, nothing added
+        self.assertIsNone(self.pair("MOCK=1 npm run e2e", fail="MOCK=1 npm run e2e"))  # already set
+        p = self.pair("MOCK=1 REGION=local npm run e2e", fail="MOCK=1 npm run e2e")
+        self.assertEqual(p["env"], ["REGION=local"])
+        self.assertIsNone(self.pair("MOCK=1 npm run lint"))  # another command
+        self.assertIsNone(self.pair("MOCK=1 make e2e"))  # another command: not a variable fix
+
+    def test_a_tracked_edit_in_between_cancels(self):
+        failures.record_failure(self.paths, self.g, "s", "npm run e2e", "Exit code 1\nError: x")
+        failures.note_edit(self.paths, self.g, "s", "src/app.js")
+        self.assertIsNone(failures.take_pair(self.paths, self.g, "s", "MOCK_PAYMENTS=1 npm run e2e"))
+
+    def test_through_hooks_and_the_working_command_is_not_blocked(self):
+        self.hook("PostToolUseFailure", {"session_id": "s", "tool_name": "Bash",
+                                         "tool_input": {"command": "npm run e2e"},
+                                         "error": "Exit code 1\nError: connect ECONNREFUSED 127.0.0.1:4010"})
+        out, data = self.hook("PostToolUse", {"session_id": "s", "tool_name": "Bash",
+                                              "tool_input": {"command": "MOCK_PAYMENTS=1 npm run e2e"},
+                                              "tool_response": {"stdout": "e2e: 3 passed"}})
+        line = data["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("worked with MOCK_PAYMENTS=1 set in front", line)
+        self.remember("Run npm run e2e with MOCK_PAYMENTS=1 set", "it fails without it", "--kind", "learned",
+                      "--command", "npm run e2e", "--instead", "run MOCK_PAYMENTS=1 npm run e2e")
+        reasons = []
+        for _ in range(3):  # the rule is shown once (a pause), and the working command is never blocked
+            out, data = self.hook("PreToolUse", {"session_id": "s2", "tool_name": "Bash",
+                                                 "tool_input": {"command": "MOCK_PAYMENTS=1 npm run e2e"}})
+            hso = (data or {}).get("hookSpecificOutput") or {}
+            if hso.get("permissionDecision") == "deny":
+                reasons.append(hso["permissionDecisionReason"])
+        self.assertLessEqual(len(reasons), 1)
+        self.assertTrue(all(r.startswith("sayonce: before") for r in reasons), reasons)

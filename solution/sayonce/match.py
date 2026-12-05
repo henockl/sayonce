@@ -220,6 +220,22 @@ def _raw_parts(command):
     return [p.strip() for p in parts if p.strip()]
 
 
+def _leading_assignments(words):
+    """[(name, value)] set in front of the command: `A=1 cmd` and `env A=1 cmd`."""
+    out = []
+    rest = list(words)
+    if rest and rest[0] == "env":
+        rest = rest[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+    for w in rest:
+        if not _ASSIGNMENT.match(w):
+            break
+        name, _, value = w.partition("=")
+        out.append((name, value))
+    return out
+
+
 def _strip_wrappers(words):
     while words:
         w = words[0]
@@ -243,6 +259,12 @@ def _strip_wrappers(words):
 
 def split_command(command):
     """The simple commands inside a Bash command line, normalised ('npm test -- --watch')."""
+    return [part for part, _ in split_command_env(command)]
+
+
+def split_command_env(command):
+    """split_command, with the variables each part sets in front of it: [(part, [(name, value)])].
+    Matching ignores the variables (`A=1 npm test` is `npm test`); learning uses them (job 4)."""
     import shlex
     out = []
     for raw in _raw_parts(command or ""):
@@ -250,12 +272,13 @@ def split_command(command):
             words = shlex.split(raw)
         except ValueError:
             words = raw.split()
+        assigned = _leading_assignments(words)
         words = _strip_wrappers(words)
         if not words or words[0] == "cd":
             continue
         if "/" in words[0]:
             words[0] = words[0].rsplit("/", 1)[-1] or words[0]
-        out.append(" ".join(words))
+        out.append((" ".join(words), assigned))
     return out
 
 

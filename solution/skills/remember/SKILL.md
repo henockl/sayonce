@@ -90,7 +90,7 @@ check), or `sayonce block ID --check-command PAT` if it has none.
 
 After a command fails and a different one works, sayonce may say so and give a ready
 `sayonce remember --kind learned ...` command. Run it as given (adjust the wording if needed)
-(keep its `--check-command`: a check matches only commands that start with its pattern) unless it was clearly a one-off, then tell the user in one line, e.g. "Learned sy-7: use pnpm
+(keep its `--check-command` when it has one: a check matches only commands that start with its pattern; don't add one where the proposal leaves it out) unless it was clearly a one-off, then tell the user in one line, e.g. "Learned sy-7: use pnpm
 test, not npm test (npm test fails here)." They can end it with `sayonce end sy-7`. If it names a
 file such as `.env`, the lesson may mention the file by name; never copy its contents.
 

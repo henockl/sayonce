@@ -326,11 +326,22 @@ Accepted by the user after review (2026-12-05).
 
 - **U11 and U15 hold** (rows above): worst p95 90 ms with 200 rules; two sessions writing at once
   for 30 s and 60 s left the store consistent.
-- **Open, waiting for the user: a fix that only sets an environment variable isn't learned.** In
-  the demo rehearsal, `npm run e2e` failed and `MOCK_PAYMENTS=1 npm run e2e` worked. Splitting a
-  command drops leading `VAR=value` assignments, so the success looks like the same command and,
-  by design, nothing is learned. A `needs_env` pair kind would store the variable's name only,
-  never its value.
+- **A fix that only sets an environment variable is now learned (`needs_env`, user's decision).**
+  Found in the demo rehearsal: `npm run e2e` failed and `MOCK_PAYMENTS=1 npm run e2e` worked, and
+  because commands are compared without their leading `VAR=value`, nothing was learned. Now:
+  - it pairs only when the same command succeeds with variables added in front (`A=1 cmd`,
+    `env A=1 cmd`); an edit to a tracked file in between still cancels it;
+  - a failure keeps variable names only; the proposal keeps `NAME=value` only when the name doesn't
+    look secret and the value is on Phase 1's common-values list (numbers, true/false, environment
+    names, localhost), else `NAME (value not stored)`;
+  - the proposal is a command rule with no check: checks compare commands without their
+    variables, so a check would also stop the working command. The rule reaches Claude just before
+    the command (a pause at most once a session).
+  Tests: `MOCK_PAYMENTS=1` keeps its value; `API_TOKEN=…` keeps the name only; a random value under
+  a harmless name keeps the name only; no pair without added variables; a tracked edit cancels.
+  Headless: scenario 4 passes; demo moment 4 passed twice in a row.
+- **Open: `npm run e2e` → `make e2e` isn't paired** (also before this change): `make` isn't a runner,
+  so the two commands share no task word. The demo project now offers only the variable fix.
 
 ### Still open
 

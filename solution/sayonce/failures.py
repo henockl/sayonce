@@ -13,6 +13,7 @@ import shlex
 import time
 
 from . import match, project, state, store
+from .redact import is_common_value, name_looks_secret
 
 WINDOW_SUCCESSES = 3       # a failure pairs only with one of the next 3 successes...
 WINDOW_SECONDS = 600       # ...within 10 minutes
@@ -106,8 +107,24 @@ def shape(part):
 
 
 def skeleton(command):
-    """[shape(part)] for every part of a (possibly chained) command."""
-    return [shape(p) for p in match.split_command(command or "") if p]
+    """[shape(part)] for every part of a (possibly chained) command; each shape also holds the
+    variables set in front of that part (`env`: [(name, value)]), used only to pair (needs_env)."""
+    out = []
+    for part, assigned in match.split_command_env(command or ""):
+        if part:
+            s = shape(part)
+            s["env"] = assigned
+            out.append(s)
+    return out
+
+
+def env_shown(name, value):
+    """How a variable may be kept (Phase 8, user's condition 1): `NAME=value` only when the name
+    doesn't look secret and the value is a common one (numbers, true/false, environment names,
+    localhost); otherwise the name alone, marked "(value not stored)"."""
+    if not name_looks_secret(name) and is_common_value(value or ""):
+        return "%s=%s" % (name, value), True
+    return "%s (value not stored)" % name, False
 
 
 def _exists(root, word):
@@ -134,6 +151,9 @@ def pair_kind(failure, success_parts, root):
         return None
     for i, s in enumerate(success_parts):
         if s["pattern"] == f["pattern"]:
+            had = set(f.get("env") or [])
+            if i == 0 and [n for n, _ in s.get("env") or [] if n not in had]:
+                return "needs_env"  # the same command, with variables added in front (Phase 8)
             if i > 0:
                 return "setup_first"
             if failure.get("files"):
@@ -230,7 +250,8 @@ def record_failure(paths, gate, sid, command, error, inferred=False):
     if not shape_["pattern"]:
         return None
     clean = {"runner": gate.clean(shape_["runner"]), "core": [gate.clean(w) for w in shape_["core"]],
-             "flags": [gate.clean(w) for w in shape_["flags"]], "pattern": gate.clean(shape_["pattern"])}
+             "flags": [gate.clean(w) for w in shape_["flags"]], "pattern": gate.clean(shape_["pattern"]),
+             "env": sorted({gate.clean(n) for n, _ in shape_.get("env") or []})}  # names only, never values
     entry = {"at": time.time(), "exit": None if inferred else code, "inferred": bool(inferred),
              "shape": clean, "pattern": clean["pattern"],
              "error_line": gate.clean(line), "seen": 0, "code_changed": False, "files": []}
@@ -290,12 +311,34 @@ def take_pair(paths, gate, sid, command):
     if not found:
         return None
     failure, kind = found[0]
-    return {"failure": failure, "kind": kind,
+    pair = {"failure": failure, "kind": kind,
             "worked": gate.clean(" && ".join(p["pattern"] for p in parts if p["pattern"]))}
+    if kind == "needs_env":
+        had = set(failure["shape"].get("env") or [])
+        shown = [env_shown(n, v) for n, v in parts[0].get("env") or [] if n not in had]
+        pair["env"] = [gate.clean(text) for text, _ in shown]
+        if all(full for _, full in shown):
+            pair["worked"] = gate.clean(" ".join(t for t, _ in shown) + " " + parts[0]["pattern"])
+    return pair
 
 
 def _q(text):
     return (text or "").replace('"', "'").replace("`", "'")
+
+
+def _env_proposal(f, failed, error, pair):
+    """A command that works only with variables set in front of it (Phase 8). No check is offered:
+    checks compare commands without their variables, so one would also stop the working command.
+    A command rule reaches Claude just before the command instead."""
+    names = ", ".join(pair.get("env") or [])
+    text = "Run %s with %s set" % (failed, names)
+    instead = "run %s" % pair["worked"] if "(value not stored)" not in names else \
+        "set %s first, then run %s" % (names, failed)
+    return ("sayonce: in this project `%s` failed (%s) and worked with %s set in front. Unless it was "
+            "a one-off, record it and tell the user in one line: `sayonce remember --kind learned --text "
+            "\"%s\" --why \"%s fails here without it: %s\" --command \"%s\" --instead \"%s\"`. "
+            "No --check-command: checks ignore variables, so one would also stop the working command."
+            % (failed, error, names, _q(text), _q(failed), _q(error), _q(failed), _q(instead)))
 
 
 def proposal(pair, rules):
@@ -308,6 +351,8 @@ def proposal(pair, rules):
             return None
     error = f["error_line"] or ("exit code %d" % f["exit"] if f.get("exit") is not None else "it failed")
     files = ", ".join(f.get("files") or [])
+    if kind == "needs_env":
+        return _env_proposal(f, failed, error, pair)
     if kind == "setup_first":
         text = "Before %s, run the setup first: %s" % (failed, worked)
     elif kind == "needs_file":
