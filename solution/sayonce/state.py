@@ -67,7 +67,11 @@ def start_turn(paths, session_id, gate, flagged, override=False, override_ids=()
     """A new turn record (approach 7.6): start time, flags, ids. Never the prompt text."""
     turn = {"started": store.now(), "flagged": bool(flagged), "recorded": [],
             "override": bool(override), "override_ids": list(override_ids), "overridden": []}
-    return update_session(paths, session_id, gate, lambda data: data.update(turn=turn))
+
+    def change(data):
+        data["turn_no"] = int(data.get("turn_no") or 0) + 1
+        data["turn"] = turn
+    return update_session(paths, session_id, gate, change)
 
 
 def add_recorded(paths, session_id, gate, ids):
@@ -105,6 +109,14 @@ def log_error(paths, gate, event, exc):
         pass
 
 
+def log_note(paths, gate, event, note):
+    """A line in the error log naming what happened (a file name, never a value)."""
+    try:
+        store.append_line(paths, paths.errors, "%s %s %s" % (store.now(), event, note), gate)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- rules shown this session (job 3)
 
 def shown(paths, session_id):
@@ -117,7 +129,30 @@ def mark_shown(paths, session_id, gate, ids):
         for rule_id in ids:
             if rule_id not in current:
                 current.append(rule_id)
+        _touch(data, ids)
     return update_session(paths, session_id, gate, change)
+
+
+def _touch(data, ids):
+    touched = data.setdefault("touched", {})
+    for rule_id in ids:
+        touched[rule_id] = int(data.get("turn_no") or 0)
+
+
+def mark_matched(paths, session_id, gate, ids):
+    """A rule's check matched a tool call in this turn (for "I told you", Phase 7a)."""
+    if session_id and ids:
+        update_session(paths, session_id, gate, lambda data: _touch(data, ids))
+
+
+RECENT_TURNS = 3
+
+
+def recent(paths, session_id):
+    """Rule ids shown or matched in this session's last RECENT_TURNS turns (this one included)."""
+    data = load_session(paths, session_id)
+    now = int(data.get("turn_no") or 0)
+    return {i for i, n in (data.get("touched") or {}).items() if now - int(n) < RECENT_TURNS}
 
 
 def reset_shown(paths, session_id, gate):
@@ -164,3 +199,72 @@ def note_overridden(paths, session_id, gate, rule_id):
             first.append(True)
     update_session(paths, session_id, gate, change)
     return bool(first)
+
+
+# ---------------------------------------------------------------- session-only rules (7.6)
+
+def claim_session_id(paths, gate):
+    """Allocate sp-<n>, unique in this project's local folder."""
+    counter = os.path.join(paths.local, "sp-next")
+    with store.lock(paths, counter):
+        try:
+            with open(counter, encoding="utf-8") as f:
+                n = int(f.read().strip() or 1)
+        except (OSError, ValueError):
+            n = 1
+        store.write_text(paths, counter, "%d\n" % (n + 1), gate)
+    return "sp-%d" % n
+
+
+def add_session_rule(paths, session_id, gate, rule):
+    def change(data):
+        data.setdefault("session_rules", []).append(rule)
+        turn = data.setdefault("turn", {})
+        turn.setdefault("recorded", []).append(rule["id"])
+    update_session(paths, session_id, gate, change)
+
+
+def session_rules(paths, session_id):
+    return list(load_session(paths, session_id).get("session_rules") or []) if session_id else []
+
+
+def drop_session_rule(paths, session_id, gate, rule_id):
+    found = []
+
+    def change(data):
+        keep = []
+        for r in data.get("session_rules") or []:
+            (found if r.get("id") == rule_id else keep).append(r)
+        data["session_rules"] = keep
+    if session_id:
+        update_session(paths, session_id, gate, change)
+    return bool(found)
+
+
+def _pending_path(paths, rule_id):
+    return os.path.join(paths.pending, "%s.json" % _SAFE_ID.sub("_", rule_id))
+
+
+def write_pending(paths, gate, rule):
+    store.write_text(paths, _pending_path(paths, rule["id"]), json.dumps(rule, ensure_ascii=False) + "\n", gate)
+
+
+def claim_pending(paths, session_id, gate, rule_id):
+    """PostToolUse saw `sayonce: pending sp-N`: move it into this session (layer 2)."""
+    path = _pending_path(paths, rule_id)
+    try:
+        with open(path, encoding="utf-8") as f:
+            rule = json.load(f)
+    except (OSError, ValueError):
+        return None
+    add_session_rule(paths, session_id, gate, rule)
+    store.remove(paths, path)
+    return rule
+
+
+def drop_pending(paths, gate, rule_id):
+    path = _pending_path(paths, rule_id)
+    if os.path.exists(path):
+        store.remove(paths, path)
+        return True
+    return False

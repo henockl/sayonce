@@ -48,4 +48,25 @@ class CueRulesTest(unittest.TestCase):
 
     def test_bad_input(self):
         for value in (None, "", "   ", 42):
-            self.assertEqual(cues.detect(value), {"flagged": False, "kinds": [], "override": False, "override_ids": []})
+            self.assertEqual(cues.detect(value), {"flagged": False, "kinds": [], "override": False, "override_ids": [],
+                                                  "session": False, "correction": False})
+
+
+class SessionAndCorrectionCueTest(unittest.TestCase):
+    def test_session_wording(self):
+        for text in ("For this session, skip the slow tests.", "Just this session, use the staging API.",
+                     "For now, don't touch the migrations folder because it is being rewritten.",
+                     "Today we use the mock server instead of the real one."):
+            found = cues.detect(text)
+            self.assertTrue(found["flagged"] and found["session"], text)
+        for text in ("From now on we use pnpm.", "What did we do today?", "Is this session still open?"):
+            self.assertFalse(cues.detect(text)["session"], text)
+
+    def test_corrections(self):
+        for text in ("I told you not to run npm test.", "I already said we use pnpm.",
+                     "How many times do I have to say it", "Again, don't edit the generated files.",
+                     "You did it again!", "Like I said, make check."):
+            self.assertTrue(cues.detect(text)["correction"], text)
+        for text in ("Run it again.", "Try again with the new flag.", "Do it again please.",
+                     "Tell you what, let's ship it."):
+            self.assertFalse(cues.detect(text)["correction"], text)

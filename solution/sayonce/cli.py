@@ -130,6 +130,32 @@ def notices(report):
     return out
 
 
+def _remember_session(args, paths, gate):
+    """A rule for this session only (approach 7.6): never in the ledger, the journal or a render."""
+    given = [f for f in ("path", "command", "keyword", "ends", "anchor", "supersedes", "merge",
+                         "check_command", "check_path", "check_content", "block") if getattr(args, f)]
+    if given:
+        raise store.UsageError("--session rules take only --text, --why, --instead and --quote "
+                               "(not --%s)" % given[0].replace("_", "-"))
+    text = store._limit("text", args.text)
+    why = store._limit("why", args.why)
+    rule = {"id": state.claim_session_id(paths, gate), "text": gate.clean(text), "why": gate.clean(why),
+            "at": store.now()}
+    if args.instead:
+        rule["instead"] = gate.clean(args.instead)
+    sid = store.session_id()
+    if sid:
+        state.add_session_rule(paths, sid, gate, rule)
+        verb = "kept"
+    else:
+        state.write_pending(paths, gate, rule)
+        verb = "pending"
+    _emit(args, _marker(verb, rule["id"]),
+          ["for this session only: %s Why: %s" % (render._sentence(rule["text"]), render._sentence(rule["why"])),
+           "not kept after this session; nothing was written to the project's rules"], {"rule": rule})
+    return EXIT_OK
+
+
 def cmd_remember(args, paths, gate):
     if args.supersedes and args.merge:
         raise store.UsageError("--supersedes and --merge can't be used together")
@@ -140,7 +166,10 @@ def cmd_remember(args, paths, gate):
         "ends": args.ends, "ends_text": args.ends_text, "anchors": args.anchor,
         "instead": args.instead, "quote": args.quote,
     }
-    fields["check"] = store.check_from(paths.root, args.check_command, args.check_path, args.block)
+    if args.session:
+        return _remember_session(args, paths, gate)
+    fields["check"] = store.check_from(paths.root, args.check_command, args.check_path, args.block,
+                                       args.check_content)
     fields["paths"] = store.normalise_paths(paths.root, args.path)
     _prepare_ends(paths.root, fields)
     anchors = store.normalise_anchors(paths.root, args.anchor)
@@ -187,6 +216,13 @@ def cmd_remember(args, paths, gate):
 
 
 def cmd_end(args, paths, gate):
+    if args.id.startswith("sp-"):
+        sid = store.session_id()
+        if not (state.drop_session_rule(paths, sid, gate, args.id)
+                or state.drop_pending(paths, gate, args.id)):
+            raise store.UsageError("%s is not a session-only rule of this session" % args.id)
+        _emit(args, _marker("ended", args.id), ["dropped for this session"], {"id": args.id})
+        return EXIT_OK
     who = args.who or project.git_user_name(paths.root)
     rec = store.end_rule(paths, args.id, args.because, gate, who, store.session_id())
     render.render_all(paths, gate)
@@ -196,10 +232,13 @@ def cmd_end(args, paths, gate):
 
 def cmd_list(args, paths, gate):
     rules = store.load_rules(paths, include_archive=args.all)
+    mine = state.session_rules(paths, store.session_id())
     if args.json:
-        print(json.dumps({"rules": rules}, ensure_ascii=False))
+        print(json.dumps({"rules": rules, "session_rules": mine}, ensure_ascii=False))
         return EXIT_OK
-    if not rules:
+    for r in mine:
+        print("%s (this session only) %s Why: %s" % (r["id"], r["text"], r["why"]))
+    if not rules and not mine:
         print("sayonce: no rules kept")
         return EXIT_OK
     for r in rules:
@@ -211,7 +250,7 @@ def cmd_list(args, paths, gate):
 def cmd_block(args, paths, gate):
     """Block a rule now (job 6): add a check, or escalate the one it has."""
     state.ensure(paths, gate)
-    check = store.check_from(paths.root, args.check_command, args.check_path, True)
+    check = store.check_from(paths.root, args.check_command, args.check_path, True, args.check_content)
     rec = store.set_check(paths, args.id, check, gate, args.who or project.git_user_name(paths.root),
                           store.session_id())
     render.render_all(paths, gate)
@@ -278,8 +317,12 @@ def build_parser():
     r.add_argument("--distinct", action="store_true", help="keep it even if it overlaps kept rules")
     r.add_argument("--check-command", metavar="PAT", help="a command the rule forbids (job 6)")
     r.add_argument("--check-path", metavar="GLOB", help="files the rule forbids editing (job 6)")
+    r.add_argument("--check-content", metavar="TEXT",
+                   help="text the rule forbids in new content (plain, case-sensitive, 3+ characters)")
     r.add_argument("--block", action="store_true",
                    help="block from the first attempt; only when the user asked for a block")
+    r.add_argument("--session", action="store_true",
+                   help="for this session only: never kept in the project's rules")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=cmd_remember)
 
@@ -287,6 +330,7 @@ def build_parser():
     b.add_argument("id")
     b.add_argument("--check-command", metavar="PAT")
     b.add_argument("--check-path", metavar="GLOB")
+    b.add_argument("--check-content", metavar="TEXT")
     b.add_argument("--who")
     b.add_argument("--json", action="store_true")
     b.set_defaults(func=cmd_block)

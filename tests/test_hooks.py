@@ -435,3 +435,54 @@ class FailureHooksTest(ProjectCase):
         rec = json.loads(self.cli("show", "sy-1", "--json").stdout)
         self.assertEqual((rec["kind"], rec["scope"]["commands"], rec["check"]["pattern"]),
                          ("learned", ["npm test"], "npm test"))
+
+
+class GitRecheckTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.g("checkout", "-q", "-b", "main")
+        self.write("a.txt", "a")
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", "init")
+        self.g("checkout", "-q", "-b", "redesign")
+        self.write("b.txt", "b")
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", "r")
+        self.g("checkout", "-q", "main")
+        self.remember("Leave checkout alone", "the redesign rewrites it", "--ends", "branch_merged:redesign")
+
+    def g(self, *args):
+        subprocess.run(["git"] + list(args), cwd=self.root, capture_output=True)
+
+    def post(self, command):
+        return self.hook("PostToolUse", {"session_id": "s-1", "tool_name": "Bash", "tool_input": {"command": command},
+                                         "tool_response": {"stdout": ""}})[1]
+
+    def test_merge_in_session_ends_rule(self):
+        self.assertIsNone(self.post("ls"))
+        self.g("merge", "-q", "--no-ff", "--no-edit", "redesign")
+        self.assertIsNone(self.post("npm test"))  # not a git command: no re-check
+        data = self.post("git merge --no-ff redesign")
+        self.assertIn("sayonce: Ended: sy-1", data["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(data["systemMessage"], "sayonce: ended: sy-1")
+        self.assertIsNone(self.post("git status && git checkout main"))  # announced once
+
+
+class SecretAuditTest(ProjectCase):
+    def test_masks_own_files_reports_user_files(self):
+        from helpers import canaries
+        name, text, fragment = canaries()[0]
+        self.remember()
+        path = os.path.join(self.root, ".claude/sayonce/rules/sy-1.json")
+        rec = json.load(open(path))
+        rec["why"] = "the key is %s" % text
+        open(path, "w").write(json.dumps(rec))
+        self.write("CLAUDE.md", "# Project\n\nDeploy key: %s\n" % text)
+        out, data = self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
+        self.assertIn("masked a secret in 1 kept file", data["systemMessage"])
+        self.assertIn("possible secret in CLAUDE.md line 3", data["systemMessage"])
+        self.assertNotIn(fragment, open(path).read())
+        self.assertIn(fragment, self.read("CLAUDE.md"))  # the user's file is never changed
+        self.assertNotIn(fragment, out.stdout)
+        self.assertIn("masked a secret in .claude/sayonce/rules/sy-1.json", self.read(".claude/sayonce/local/errors.log"))

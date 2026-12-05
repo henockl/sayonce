@@ -94,11 +94,23 @@ def sentence_kinds(sentence):
 _OVERRIDE = re.compile(r"\banyway\b|\bthis time\b|\bignore (?:the|that|this) rule\b|\boverrid(?:e|ing)\b", re.I)
 _RULE_ID = re.compile(r"\bsy-\d+\b")
 
+# Meant only for this session (Phase 7a): "for this session" flags on its own; the softer ones
+# ("for now", "today") only add the session hint to a sentence that is already flagged.
+_SESSION_STRONG = re.compile(r"\b(?:for|during|just for|only for) (?:this|the rest of (?:this|the)) session\b|"
+                             r"\bjust this session\b", re.I)
+_SESSION_SOFT = re.compile(r"\bfor now\b|\btoday\b|\bfor the moment\b", re.I)
+
+# The user says a rule was broken again (job 6, Phase 7a). Not a bare "again" ("do it again").
+_CORRECTION = re.compile(r"\bI (?:already |just )?(?:told|asked) you\b|\bI(?:'ve| have)? already (?:said|told|asked)\b|"
+                         r"\bhow many times\b|\b(?:like|as) I (?:said|told you)\b|"
+                         r"\bagain[,:;]? (?:don'?t|do not|stop|never)\b|\b(?:did|doing) it again\b", re.I)
+
 
 def detect(prompt):
     """{'flagged', 'kinds', 'override', 'override_ids'} for a user prompt. Nothing of the text
     itself is returned except rule ids."""
-    empty = {"flagged": False, "kinds": [], "override": False, "override_ids": []}
+    empty = {"flagged": False, "kinds": [], "override": False, "override_ids": [],
+             "session": False, "correction": False}
     if not isinstance(prompt, str) or not prompt.strip():
         return empty
     head = prompt[:PROMPT_LIMIT]
@@ -106,7 +118,22 @@ def detect(prompt):
     ids = sorted(set(_RULE_ID.findall(head)))
     if prompt.lstrip().startswith("/"):
         return dict(empty, override=override, override_ids=ids)
-    kinds = set()
+    kinds, session = set(), False
     for sentence in _sentences(prompt):
-        kinds.update(sentence_kinds(sentence))
-    return {"flagged": "decision" in kinds, "kinds": sorted(kinds), "override": override, "override_ids": ids}
+        found = sentence_kinds(sentence)
+        if _SESSION_STRONG.search(sentence) and not sentence.endswith("?"):
+            found = ["decision"]
+        if found and (_SESSION_STRONG.search(sentence) or _SESSION_SOFT.search(sentence)):
+            session = True
+        kinds.update(found)
+    correction = bool(_CORRECTION.search(head))
+    return {"flagged": "decision" in kinds, "kinds": sorted(kinds), "override": override,
+            "override_ids": ids, "session": session, "correction": correction}
+
+
+def sentences(prompt):
+    return list(_sentences(prompt))
+
+
+def is_correction(text):
+    return bool(_CORRECTION.search(text or ""))

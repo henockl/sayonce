@@ -235,3 +235,98 @@ class ConcurrencyTest(LadderCase):
             p.communicate(payload)
         self.assertEqual(self.count(), 4)
         self.assertEqual(self.events().count("escalated"), 1)
+
+
+class ContentCheckTest(LadderCase):
+    def setUp(self):
+        super().setUp()
+        self.write("src/app.js", "console.log('old');\nexport const a = 1;\n")
+        self.remember("No console.log in src", "logs leak user data", "--path", "src/**",
+                      "--check-content", "console.log(", "--instead", "use the logger", "--distinct")
+
+    def edit_call(self, old, new, sid="s-1", path="src/app.js"):
+        out, data = self.hook("PreToolUse", {"session_id": sid, "tool_name": "Edit", "tool_input": {
+            "file_path": os.path.join(self.root, path), "old_string": old, "new_string": new}})
+        return data
+
+    def write_call(self, content, path="src/app.js", sid="s-1"):
+        return self.hook("PreToolUse", {"session_id": sid, "tool_name": "Write", "tool_input": {
+            "file_path": os.path.join(self.root, path), "content": content}})[1]
+
+    def test_ladder_on_added_text(self):
+        first = self.edit_call("export const a = 1;", "export const a = 1;\nconsole.log(a);")
+        self.assertIn("paused only", self.reason(first))  # not yet shown: pause, no count
+        self.assertEqual(self.count(), 0)
+        self.assertIsNone(self.decision(self.edit_call("export const a = 1;", "console.log(a);")))
+        self.assertEqual(self.count(), 1)
+        denied = self.edit_call("export const a = 1;", "console.log(a);")
+        self.assertEqual(self.decision(denied), "deny")
+        self.assertNotIn("console.log(a)", self.reason(denied))  # content is never quoted
+
+    def test_existing_text_is_not_a_breach(self):
+        self.edit_call("x", "y")  # show it
+        self.assertIsNone(self.edit_call("console.log('old');", "console.log('old'); // keep"))
+        same = "console.log('old');\nexport const a = 2;\n"
+        self.assertIsNone(self.decision(self.write_call(same)))
+        self.assertEqual(self.count(), 0)
+
+    def test_case_sensitive_and_scope(self):
+        self.edit_call("x", "y")
+        self.assertIsNone(self.edit_call("a", "Console.Log(a)"))
+        self.assertIsNone(self.write_call("console.log(1)", path="scripts/dev.js"))
+        self.assertEqual(self.count(), 0)
+
+    def test_notebook(self):
+        self.edit_call("x", "y")
+        out, data = self.hook("PreToolUse", {"session_id": "s-1", "tool_name": "NotebookEdit", "tool_input": {
+            "notebook_path": os.path.join(self.root, "src/n.ipynb"), "new_source": "console.log(1)"}})
+        self.assertEqual(self.count(), 1)
+
+    def test_short_patterns_refused(self):
+        out = self.cli("remember", "--text", "No x", "--why", "y", "--check-content", "ab")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("at least 3 characters", out.stderr)
+
+
+class CorrectionTest(LadderCase):
+    def test_named_by_id_and_recent(self):
+        self.rule()
+        self.bash("npm test")  # matched and counted once (breach 1)
+        self.prompt("sy-1! I told you not to do that.")
+        self.assertEqual(self.count(), 2)
+        self.assertTrue(self.record()["check"]["escalated"])
+
+    def test_clear_overlap(self):
+        self.rule()
+        self.bash("npm test")
+        out, data = self.hook("UserPromptSubmit", {"session_id": "s-1", "prompt": "I told you not to run npm test."})
+        self.assertIn("sy-1 was broken again", data["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(data["systemMessage"], "sayonce: sy-1 is now blocked after 2 breaches.")
+        self.assertNotIn("may contain a lasting project decision", data["hookSpecificOutput"]["additionalContext"])
+
+    def test_always_on_rule_counts_without_a_match(self):
+        self.rule()  # everywhere: in Claude's context from launch
+        self.prompt("I told you not to run npm test.")
+        self.assertEqual(self.count(), 1)
+
+    def test_question_after_the_correction_does_not_dilute(self):
+        self.rule()
+        self.bash("npm test")
+        self.prompt("I told you not to run npm test. Which command runs the tests here? Answer only.")
+        self.assertEqual(self.count(), 2)
+
+    def test_not_recent_or_ambiguous_counts_nothing(self):
+        self.rule("--command", "npm test")  # scoped: not shown until matched
+        out, data = self.hook("UserPromptSubmit", {"session_id": "s-1", "prompt": "I told you not to run npm test."})
+        self.assertIn("If it is a kept rule", data["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.count(), 0)
+        self.bash("npm test")  # paused: shown now
+        for i in range(4):
+            self.prompt("next task %d" % i)
+        self.prompt("I told you not to run npm test.")
+        self.assertEqual(self.count(), 0)  # outside the last 3 turns
+
+    def test_new_rule_recorded_is_not_a_breach(self):
+        self.prompt("I told you not to touch the migrations folder.")
+        self.remember("Don't touch the migrations folder", "it is generated", "--check-path", "migrations/**")
+        self.assertEqual(self.count("sy-1"), 0)

@@ -156,7 +156,69 @@ def pair_kind(failure, success_parts, root):
 
 # ---------------------------------------------------------------- session state
 
-def record_failure(paths, gate, sid, command, error):
+# ---------------------------------------------------------------- piped failures (exception to P3)
+
+# The fixed list (DECISIONS.md, Phase 7). A signature counts only at the start of a line, after
+# at most three "<program>: " prefixes such as "sh: jest: " or "/usr/bin/python3: ".
+# "No module named" is `python -m`'s spelling of ModuleNotFoundError.
+_SIGNATURES = ("command not found", "No such file or directory", "npm ERR!", "ERR_PNPM", "Traceback",
+               "ModuleNotFoundError", "No module named", "Cannot find module")
+_PIPED = re.compile(r"^[ \t]?(?:[^\s:]+(?: line \d+)?: ){0,3}(%s)" % "|".join(re.escape(x) for x in _SIGNATURES),
+                    re.M)
+
+
+def first_pipe(command):
+    """Index of the first `|` (not `||`) outside quotes, or None."""
+    quote, i, n = None, 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c == "|":
+            if command[i + 1:i + 2] == "|":
+                i += 2
+                continue
+            return i
+        i += 1
+    return None
+
+
+def piped_failure(command, output):
+    """For a successful command with a pipe: (the failing part, its error line) if the output
+    shows one of the fixed signatures at the start of a line; else None."""
+    if not isinstance(command, str) or not isinstance(output, str):
+        return None
+    cut = first_pipe(command)
+    if cut is None:
+        return None
+    m = _PIPED.search(output)
+    if not m:
+        return None
+    before = match.split_command(command[:cut])
+    if not before:
+        return None
+    line = output[m.start():].splitlines()[0].strip()
+    return before[-1], line
+
+
+def record_inferred(paths, gate, sid, command, output):
+    found = piped_failure(command, output)
+    if not found:
+        return None
+    part, line = found
+    return record_failure(paths, gate, sid, part, "Exit code 0\n" + line, inferred=True)
+
+
+def record_failure(paths, gate, sid, command, error, inferred=False):
     """Keep a redacted unpaired failure for this session. Returns it, or None if skipped."""
     parsed = parse(error)
     parts = skeleton(command)
@@ -169,7 +231,8 @@ def record_failure(paths, gate, sid, command, error):
         return None
     clean = {"runner": gate.clean(shape_["runner"]), "core": [gate.clean(w) for w in shape_["core"]],
              "flags": [gate.clean(w) for w in shape_["flags"]], "pattern": gate.clean(shape_["pattern"])}
-    entry = {"at": time.time(), "exit": code, "shape": clean, "pattern": clean["pattern"],
+    entry = {"at": time.time(), "exit": None if inferred else code, "inferred": bool(inferred),
+             "shape": clean, "pattern": clean["pattern"],
              "error_line": gate.clean(line), "seen": 0, "code_changed": False, "files": []}
 
     def change(data):
@@ -243,7 +306,7 @@ def proposal(pair, rules):
         scope = r.get("scope") or {}
         if r.get("status") in ("active", "stale") and failed in (scope.get("commands") or []):
             return None
-    error = f["error_line"] or "exit code %d" % f["exit"]
+    error = f["error_line"] or ("exit code %d" % f["exit"] if f.get("exit") is not None else "it failed")
     files = ", ".join(f.get("files") or [])
     if kind == "setup_first":
         text = "Before %s, run the setup first: %s" % (failed, worked)

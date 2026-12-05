@@ -47,8 +47,14 @@ sayonce remember --text "<the rule, as an instruction>" --why "<the user's reaso
   `npm test` and `npm test -- --watch`, also inside chained commands; add `*` only to match
   more, since `npm test*` also matches `npm testing`), `--check-path "src/gen/**"`. Without a
   check a rule is never blocked.
+- `--check-content "TEXT"`: when the rule forbids some text in code, e.g. `--check-content
+  "console.log("` with `--path "src/**"`. Plain text, case-sensitive, at least 3 characters.
 - `--block`: only when the user explicitly asks for a block ("block that", "never let it run
   X"). Otherwise the check blocks from the 2nd time the rule is broken.
+
+If the user means it only for now ("for this session", "for now", "today"), add `--session`
+(with only `--text`, `--why`, `--instead`, `--quote`): it is kept for this session only, never in
+the project's rules, and ends with `/clear`. `sayonce end sp-N` drops it.
 
 Never put a secret value (a key, token, password or `.env` value) in any field; describe it
 instead ("the staging API key").

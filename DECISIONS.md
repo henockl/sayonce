@@ -212,6 +212,36 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
   missed trial cases as positives; "0 errors" output, a grep for "error", and a log tail as
   negatives. Built in Phase 7a.
 
+### Phase 7a decisions (2026-12-05)
+
+- **"I told you" counts against one rule only**: its id is in the prompt, or it is the single
+  active checked rule clearly overlapping the prompt (Jaccard ≥ 0.4), and either way it was
+  shown or matched in this session's last 3 turns. Otherwise nothing is counted and Claude is
+  asked to name or record the rule; a rule recorded because nothing matched isn't a breach.
+- **Content checks are plain text**: a case-sensitive substring, at least 3 characters (shorter
+  is refused), no regular expressions. Only added text counts.
+- **Session-only rules** are delivered when written and again after compaction, never on every
+  prompt. `/clear` gives a new session id (U28), so they end with the old session; `--resume`
+  keeps the id, so they survive it. Re-confirmed in 7a's headless check; the README says so.
+- **Secret audit**: masked in place in sayonce's own files; in the user's own `CLAUDE.md` and
+  `.claude/rules/` files, reported only (file and line, never the value).
+
+### Phase 7a: found while building
+
+- **"No module named" added to the piped-failure signatures.** It is `python -m`'s spelling of
+  `ModuleNotFoundError`, and the missed trial case (`/…/python3.14: No module named pytest`) has
+  no other signature. Prefixes allowed before a signature: up to three `<program>: ` segments
+  (`sh: jest: `, `/usr/bin/python3: `) and one leading space (pnpm's ` ERR_PNPM_…`).
+- **"I told you" is scored per sentence** that carries the correction, so a question after it
+  ("…npm test. Which command runs the tests here?") doesn't dilute the overlap below 0.4.
+- **Always-on rules count as shown in every turn** for "I told you", as the ladder already treats
+  them: they are in Claude's context from launch, and `InstructionsLoaded` may arrive after the
+  first prompt (seen in one headless run).
+- **Stream logs show only `SessionStart` hook output**, so `systemMessage` from other hooks
+  (escalation, git re-check) is checked by unit tests, not headless.
+- **A folder rule can reach Claude natively before a pause**: in the content check, Claude read
+  `src/app.js`, Claude Code loaded the `src/**` rule, and Claude didn't attempt the edit at all.
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the

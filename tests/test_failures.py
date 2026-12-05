@@ -140,3 +140,53 @@ class SessionStateTest(ProjectCase):
         self.assertIn("tell the user in one line", line)
         learned = [{"status": "active", "scope": {"commands": ["npm test"]}}]
         self.assertIsNone(failures.proposal(pair, learned))
+
+
+class PipedFailureTest(ProjectCase):
+    POSITIVE = [
+        # the two missed trial cases (trial7, scenario 4)
+        ("ls -a && python -m pytest 2>&1 | tail -30",
+         "/opt/homebrew/opt/python@3.14/bin/python3.14: No module named pytest\n", "python -m pytest"),
+        ("python -m pytest 2>&1 | tail -30",
+         "Traceback (most recent call last):\n  File \"x\", line 1\nModuleNotFoundError: No module named 'calc'\n",
+         "python -m pytest"),
+        ("npm test 2>&1 | tail -5", "\n> t@1 test\n> jest\n\nsh: jest: command not found\n", "npm test"),
+        ("pnpm build | head", " ERR_PNPM_NO_SCRIPT  Missing script: build\n", "pnpm build"),
+        ("node app.js 2>&1 | tail", "Error: Cannot find module 'express'\nCannot find module 'express'\n", "node app.js"),
+    ]
+    NEGATIVE = [
+        ("npm run lint 2>&1 | tail -3", "Found 0 errors.\n0 errors, 0 warnings\n"),
+        ("grep -rn error src | head", "src/a.py:3: raise ValueError('No such file or directory')\n"
+                                     "src/b.js:9:   // command not found handling\n"),
+        ("tail -50 app.log | grep -i error",
+         "2026-12-05 10:00:01 ERROR open failed: No such file or directory\n"
+         "2026-12-05 10:00:02 worker said \"Traceback (most recent call last)\"\n"),
+        ("npm test", "sh: jest: command not found\n"),  # no pipe: never inferred
+        ("make check || echo failed", "sh: make: command not found\nfailed\n"),  # `||` is not a pipe
+        ("echo done | cat", "everything fine: Traceback mentioned mid-line\n"),
+    ]
+
+    def test_positives(self):
+        for command, output, pattern in self.POSITIVE:
+            found = failures.piped_failure(command, output)
+            self.assertIsNotNone(found, command)
+            self.assertEqual(failures.shape(found[0])["pattern"], pattern, command)
+
+    def test_negatives(self):
+        for command, output in self.NEGATIVE:
+            self.assertIsNone(failures.piped_failure(command, output), command)
+
+    def test_inferred_pairs_through_hooks(self):
+        self.git_init()
+        self.hook("PostToolUse", {"session_id": "s", "tool_name": "Bash",
+                                  "tool_input": {"command": "python -m pytest 2>&1 | tail -30"},
+                                  "tool_response": {"stdout": "/usr/bin/python3: No module named pytest\n"}})
+        f = state.load_session(store.Paths(self.root), "s")["failures"][0]
+        self.assertTrue(f["inferred"])
+        self.assertIsNone(f["exit"])
+        out, data = self.hook("PostToolUse", {"session_id": "s", "tool_name": "Bash",
+                                              "tool_input": {"command": "uv run python -m pytest"},
+                                              "tool_response": {"stdout": "1 passed"}})
+        line = data["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("`python -m pytest` failed (/usr/bin/python3: No module named pytest)", line)
+        self.assertNotIn("pipefail", line)

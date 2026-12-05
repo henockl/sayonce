@@ -123,3 +123,20 @@ class SecretsEndToEndTest(ProjectCase):
                                                "tool_input": {"command": command}, "tool_response": {"stdout": ""}})
             outs.append(out.stdout)
         self.assert_no_trace([fragment], "\n".join(outs))
+
+    def test_phase_7a_paths(self):
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        self.git_init()
+        outs = []
+        env = clean_env(SAYONCE_SESSION_ID="s-1")
+        for args in (("remember", "--session", "--text", "Use the key %s today" % canary_text, "--why", "testing"),
+                     ("remember", "--text", "Never commit the deploy key at all", "--why", "it leaks",
+                      "--check-content", canary_text)):
+            outs.append(self.cli(*args, env=env).stdout)
+        for prompt in ("I told you not to use %s" % canary_text, "for this session use %s" % canary_text):
+            outs.append(self.hook("UserPromptSubmit", {"session_id": "s-1", "prompt": prompt})[0].stdout)
+        outs.append(self.hook("PostToolUse", {"session_id": "s-1", "tool_name": "Bash",
+                                              "tool_input": {"command": "deploy %s 2>&1 | tail" % canary_text},
+                                              "tool_response": {"stdout": "sh: deploy: command not found %s\n" % canary_text}})[0].stdout)
+        outs.append(self.hook("Stop", {"session_id": "s-1"})[0].stdout)
+        self.assert_no_trace([fragment], "\n".join(outs))

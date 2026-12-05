@@ -572,10 +572,18 @@ def command_pattern(pattern, flag):
     return pattern
 
 
-def check_from(root, command=None, path=None, block=False):
-    """A rule's check (approach 7.2): a command pattern or a path glob; None if neither."""
-    if command and path:
-        raise UsageError("a rule has one check: --check-command or --check-path, not both")
+CONTENT_MIN = 3
+
+
+def check_from(root, command=None, path=None, block=False, content=None):
+    """A rule's check (approach 7.2): a command pattern, a path glob or a content substring."""
+    if len([x for x in (command, path, content) if x]) > 1:
+        raise UsageError("a rule has one check: --check-command, --check-path or --check-content")
+    if content:
+        if len(content.strip()) < CONTENT_MIN:
+            raise UsageError("--check-content needs at least %d characters (plain text, case-sensitive): "
+                             "a shorter pattern would match too much" % CONTENT_MIN)
+        return {"kind": "content", "pattern": content, "escalated": bool(block)}
     if command:
         pattern = " ".join(command.split())
         if pattern.startswith("Bash(") and pattern.endswith(")"):
@@ -589,7 +597,7 @@ def check_from(root, command=None, path=None, block=False):
         pattern = forms[0] if len(forms) == 1 else "{%s}" % ",".join(forms)
         return {"kind": "path", "pattern": pattern, "escalated": bool(block)}
     if block:
-        raise UsageError("--block needs --check-command or --check-path")
+        raise UsageError("--block needs --check-command, --check-path or --check-content")
     return None
 
 

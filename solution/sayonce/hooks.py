@@ -54,8 +54,8 @@ def describe(ctx, count, notice_lines=()):
         "`sayonce remember --text \"<rule>\" --why \"<reason>\" --quote \"<user's words>\"` records "
         "one; add `--path GLOB` for some files, `--command PAT` for a command, `--ends TYPE:VALUE` "
         "(date:YYYY-MM-DD, branch_merged:<branch>, path_missing:<path>, manual) for when it stops "
-        "applying, `--check-command PAT`/`--check-path GLOB` when it forbids a command or files "
-        "(blocked once broken twice), `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
+        "applying, `--check-command PAT`/`--check-path GLOB`/`--check-content TEXT` when it forbids a "
+        "command, files or text (blocked once broken twice), `--session` for this session only, `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
         "--because \"...\"`, `sayonce list`, `sayonce check`.",
         "Run each sayonce command on its own, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): "
         "plain calls need no permission prompt.",
@@ -95,6 +95,11 @@ def session_start(data, ctx):
         state.touch_session(paths, sid, gate, source=data.get("source"))
         if data.get("source") == "compact":
             state.reset_shown(paths, sid, gate)
+    audit = {"masked": [], "reported": []}
+    try:
+        audit = secret_audit(paths, gate)
+    except Exception as exc:
+        state.log_error(paths, gate, "SessionStart.audit", exc)
     report = None
     try:
         report = conditions.check_all(paths, gate)
@@ -105,7 +110,18 @@ def session_start(data, ctx):
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
     from .cli import notices
     lines = notices(report) if report else []
+    if sid and data.get("source") == "compact":
+        for r in state.session_rules(paths, sid):
+            lines.append("For this session only (%s): %s Why: %s" % (r["id"], render._sentence(r["text"]),
+                                                                    render._sentence(r["why"])))
+    for where in audit["reported"]:
+        lines.append("A possible secret is in %s (your file; sayonce didn't change it). Tell the user so "
+                     "they can remove it; don't repeat the value." % where)
     summary = "sayonce: %d rule%s kept" % (count, "" if count == 1 else "s")
+    if audit["masked"]:
+        summary += " · masked a secret in %d kept file%s" % (len(audit["masked"]), "" if len(audit["masked"]) == 1 else "s")
+    if audit["reported"]:
+        summary += " · possible secret in " + ", ".join(audit["reported"])
     if report:
         if report["ended"]:
             summary += " · ended: " + ", ".join(r["id"] for r, _ in report["ended"])
@@ -118,6 +134,55 @@ def session_start(data, ctx):
         "hookSpecificOutput": {"hookEventName": "SessionStart",
                                "additionalContext": describe(ctx, count, lines)},
     }
+
+
+def _kept_files(paths):
+    for folder in (paths.store, paths.render_dir):
+        for base, _dirs, names in os.walk(folder):
+            for name in names:
+                if not name.startswith(".tmp-") and not name.endswith(".lock"):
+                    yield os.path.join(base, name)
+    if os.path.isfile(paths.render_main):
+        yield paths.render_main
+
+
+def _user_files(paths):
+    root = paths.root
+    for rel in ("CLAUDE.md", "CLAUDE.local.md", os.path.join(".claude", "CLAUDE.md")):
+        if os.path.isfile(os.path.join(root, rel)):
+            yield rel
+    if os.path.isdir(paths.rules_dir):
+        for base, _dirs, names in os.walk(paths.rules_dir):
+            for name in names:
+                full = os.path.join(base, name)
+                if name.endswith(".md") and not paths.allowed(full):
+                    yield os.path.relpath(full, root)
+
+
+def secret_audit(paths, gate):
+    """Everything sayonce keeps passes the detector again (7a): a hit is masked in place. The
+    user's own CLAUDE.md and rules are only reported (file and line), never changed."""
+    masked, reported = [], []
+    for path in _kept_files(paths):
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if gate.has_secret(text):
+            store.write_text(paths, path, gate.scrub(text)[0], gate)
+            rel = os.path.relpath(path, paths.root)
+            masked.append(rel)
+            state.log_note(paths, gate, "SessionStart.audit", "masked a secret in %s" % rel)
+    for rel in _user_files(paths):
+        try:
+            with open(os.path.join(paths.root, rel), encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    if gate.has_secret(line):
+                        reported.append("%s line %d" % (rel, n))
+        except (OSError, UnicodeDecodeError):
+            continue
+    return {"masked": masked, "reported": reported}
 
 
 # ---------------------------------------------------------------- PreToolUse
@@ -321,16 +386,44 @@ NUDGE = ("sayonce: the user's message above may contain a lasting project decisi
          "is a one-off request, nothing needs recording.")
 
 
+SESSION_HINT = (" If it is meant only for this session (\"for this session\", \"for now\", \"today\"), add "
+                "`--session`: it is then kept for this session only, never in the project's rules.")
+
+
+def correction(ctx, sid, prompt, found):
+    """"I told you…" (job 6, Phase 7a): one breach on the one rule it clearly points at."""
+    rec = enforce.correction_candidate(ctx.paths, sid, prompt, found["override_ids"])
+    if not rec:
+        return ("sayonce: the user says something was done again against what they asked. If it is a "
+                "kept rule, follow it and name its id; if it isn't kept yet, record it."), None, False
+    count, escalated = enforce.breach_and_escalate(ctx.paths, ctx.gate, rec)
+    line = ("sayonce: the user says %s was broken again; counted as a breach (%d so far)%s. Follow it: %s"
+            % (rec["id"], count, ", and it is now blocked" if escalated else "", enforce._body(rec)))
+    msg = ("sayonce: %s is now blocked after %d breaches." % (rec["id"], count)) if escalated else None
+    return line, msg, True
+
+
 def user_prompt_submit(data, ctx):
-    found = cues.detect(data.get("prompt"))
+    prompt = data.get("prompt")
+    found = cues.detect(prompt)
     sid = data.get("session_id")
     if sid:
         state.ensure(ctx.paths, ctx.gate)
         state.start_turn(ctx.paths, sid, ctx.gate, found["flagged"], found["override"],
                          found["override_ids"])
-    if not found["flagged"]:
+    lines, msg, identified = [], None, False
+    if found["correction"] and sid:
+        line, msg, identified = correction(ctx, sid, prompt, found)
+        lines.append(line)
+    if found["flagged"] and not identified:  # an identified rule is already kept: nothing to record
+        lines.append(NUDGE + (SESSION_HINT if found["session"] else ""))
+    if not lines:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": NUDGE}}
+    out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                  "additionalContext": ctx.gate.scrub("\n".join(lines))[0][:MAX_INJECT_CHARS]}}
+    if msg:
+        out["systemMessage"] = msg
+    return out
 
 
 # ---------------------------------------------------------------- PostToolUse
@@ -358,6 +451,27 @@ def _age_seconds(stamp):
         return None
 
 
+def pending_ids(tool_response):
+    """Session-only rules written without a session id: `sayonce: pending sp-N` (7.6)."""
+    ids = []
+    for text in _strings(tool_response):
+        for verb, rule_id in MARKER_RE.findall(text):
+            if verb == "pending" and rule_id.startswith("sp-") and rule_id not in ids:
+                ids.append(rule_id)
+    return ids
+
+
+GIT_RECHECK = ("merge", "pull", "checkout", "switch", "mv", "rm", "rebase", "reset")
+
+
+def git_changed(command):
+    for part in match.split_command(command):
+        words = part.split()
+        if len(words) >= 2 and words[0] == "git" and words[1] in GIT_RECHECK:
+            return True
+    return False
+
+
 def confirmed_ids(paths, tool_response):
     """Rule ids named by fresh write markers in a Bash result (approach 7.3, 7.6)."""
     ids = []
@@ -382,15 +496,40 @@ def post_tool_use(data, ctx):
         state.add_recorded(ctx.paths, sid, ctx.gate, ids)
         for rule_id in ids:
             store.correct_session(ctx.paths, rule_id, sid, ctx.gate)  # layer 2 is the authority (P1)
+    if sid:
+        for rule_id in pending_ids(data.get("tool_response")):
+            state.claim_pending(ctx.paths, sid, ctx.gate, rule_id)  # layer 2 claims it (7.6)
     command = (data.get("tool_input") or {}).get("command")
     if not sid or not isinstance(command, str) or is_plain_cli_call(command, cli_path(ctx.env)):
         return None
+    lines, msg = [], None
     pair = failures.take_pair(ctx.paths, ctx.gate, sid, command)
     line = failures.proposal(pair, store.load_rules(ctx.paths)) if pair else None
-    if not line:
+    if line:
+        lines.append(line)
+    output = "\n".join(_strings(data.get("tool_response")))
+    failures.record_inferred(ctx.paths, ctx.gate, sid, command, output)  # exception to P3
+    if git_changed(command):
+        report = conditions.check_all(ctx.paths, ctx.gate)
+        render.render_all(ctx.paths, ctx.gate)
+        from .cli import notices
+        changed = {"ended": report["ended"], "stale": [x for x in report["stale"] if x[0]["id"] in report["newly_stale"]],
+                   "restored": report["restored"], "needs_person": [], "manual": []}
+        news = notices(changed)
+        if news:
+            lines.extend("sayonce: " + n for n in news)
+            ids = [r["id"] for r, _ in report["ended"]]
+            stale = report["newly_stale"]
+            msg = "sayonce:" + (" ended: " + ", ".join(ids) if ids else "") + (" · stale: " + ", ".join(stale) if stale else "")
+    if not lines and not msg:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                   "additionalContext": ctx.gate.scrub(line)[0][:MAX_INJECT_CHARS]}}
+    out = {}
+    if lines:
+        out["hookSpecificOutput"] = {"hookEventName": "PostToolUse",
+                                     "additionalContext": ctx.gate.scrub("\n".join(lines))[0][:MAX_INJECT_CHARS]}
+    if msg:
+        out["systemMessage"] = msg
+    return out
 
 
 def post_tool_use_failure(data, ctx):
@@ -406,7 +545,36 @@ def post_tool_use_failure(data, ctx):
     return None
 
 
-HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use,
+STOP_REASON = ("sayonce: this turn had what looks like a lasting project decision, and nothing was "
+               "recorded. Record it with `sayonce remember --text ... --why ...` (add `--session` if it is "
+               "meant only for this session), or say in one line why it isn't a decision.")
+
+
+def recorded_this_turn(paths, sid, turn):
+    if turn.get("recorded"):
+        return True  # layer 2
+    started = turn.get("started") or ""
+    for rec in store.load_rules(paths, include_archive=True):  # layer 1
+        for h in rec.get("history") or []:
+            if h.get("session") == sid and (h.get("at") or "") >= started:
+                return True
+    return False
+
+
+def stop(data, ctx):
+    """The safety net (job 1, 7.6): one nudge per flagged turn with nothing recorded."""
+    sid = data.get("session_id")
+    if not sid or data.get("stop_hook_active"):
+        return None
+    turn = state.load_session(ctx.paths, sid).get("turn") or {}
+    if not turn.get("flagged") or turn.get("stop_nudged") or recorded_this_turn(ctx.paths, sid, turn):
+        return None
+    state.update_session(ctx.paths, sid, ctx.gate,
+                         lambda d: d.setdefault("turn", {}).update(stop_nudged=True))
+    return {"decision": "block", "reason": STOP_REASON}
+
+
+HANDLERS = {"SessionStart": session_start, "Stop": stop, "PreToolUse": pre_tool_use,
             "UserPromptSubmit": user_prompt_submit, "PostToolUse": post_tool_use,
             "InstructionsLoaded": instructions_loaded, "PostToolUseFailure": post_tool_use_failure}
 
