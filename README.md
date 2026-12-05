@@ -1,116 +1,178 @@
-# Never say it twice – build a Claude Code plugin that gives Claude a project memory
+# sayonce
 
-Everything you need to build and submit: the spec, the folder your plugin goes in and one command to run it. Questions go to the [#hackathon-2026](https://proxify.slack.com/archives/C0CM2646JDD) channel in the network Slack.
+**A project memory for Claude Code.** You say something once ("leave the checkout page alone until
+the redesign is merged", "we use pnpm here, the monorepo needs workspaces") and sayonce keeps it as a
+rule: who said it, when, and why. It brings the rule back in later sessions only where it applies,
+ends it when its condition is met, learns from failed commands, keeps your instruction files tidy,
+and blocks a rule that keeps getting broken.
 
-## The problem
+It is plain Python (3.9 or later, standard library only), and makes no network calls and no model
+calls of its own. All judgement stays with the Claude you are already talking to: sayonce's hooks
+decide *when* something needs attention, and a small engine does the bookkeeping.
 
-Every Claude Code session starts from zero. You agree something in passing, explain why a habit exists, say "leave that page alone until the redesign is merged", and the next session knows none of it. Pasting every remark into `CLAUDE.md` doesn't fix it: one-day remarks become permanent orders, lines go stale when the code moves, and a rule sits in a file Claude never opens at the moment it matters.
+## The six jobs, in one example each
 
-Build a plugin that learns a project while you work, notices when something stops being true, and brings back the right thing at the moment it matters.
-
-## In this repo
-
-```
-solution/          your plugin: build everything here
-.claude-plugin/    lets anyone install your plugin from this repo (points at solution/)
-try-plugin         tries your plugin on another project, with nothing of your own setup
-check              checks the repo before you hand it in
-README.md          this spec
-CLAUDE.md          tells your Claude to keep your work log
-.worklog/          your work log: Claude adds a short entry after each reply (a hidden folder: ls -a)
-```
-
-`solution/` holds only a plugin manifest (`.claude-plugin/plugin.json`). How you structure your plugin inside it is up to you. `.claude-plugin/marketplace.json` at the top lets anyone install your plugin from your repo in one step: change the owner name in it, and rename the plugin in both files if you like.
-
-Clone this repo to start. Your first commit comes after kick-off.
-
-## Build it, then try it
-
-You use Claude two ways in this challenge:
-
-| | Build your plugin | Try your plugin |
+| Job | What you do | What sayonce does |
 |---|---|---|
-| Command | `claude`, in this repo | `./try-plugin ~/some-project` |
-| Claude has | your own setup, as you normally work | only your plugin, nothing of yours |
+| **Remember what was agreed, and why** | Mention in passing: "dates are ISO 8601 here, a script parses the reports". | Claude records it (`sayonce: recorded sy-1`). Next week a new session answers "who decided that, and why?" with your name, the date and the reason. |
+| **Know when a rule stops applying** | "Leave pages/checkout alone until the redesign branch is merged." | The rule carries an end condition. When `redesign` is merged into main, the rule is archived and you're told: `sayonce: ended: sy-2`. A rule whose folder was renamed is flagged *stale* with the new path; so is a path your own CLAUDE.md names. |
+| **Apply a rule only where it belongs** | "Handlers in src/api validate input with zod." | The rule reaches Claude when it works in `src/api/`, and nowhere else. A command rule ("run the tests with make check") arrives just before that command; a task rule arrives with a prompt that names its keyword. |
+| **Learn from what went wrong** | Claude runs `python -m pytest`, it fails (`No module named pytest`), then `uv run pytest` works. | Claude is offered the lesson and records it with a check. Next session it goes straight to `uv run pytest`. An ordinary failing test, fixed by an edit, is *not* turned into a lesson. |
+| **Keep the instructions clean** | "We've switched to pnpm." (an older rule, or a CLAUDE.md line, says npm) | The new rule is held until the conflict is settled: it replaces the old rule in place, or Claude proposes removing the CLAUDE.md line and you accept the diff. Two conflicting lines never stand side by side. |
+| **Stop a rule being broken again** | Claude runs `npm test` despite "run the tests with make check", twice. | The first time it's reminded; from the second it's blocked, with the reason and the alternative. You can still say "run it anyway" once. "I told you not to…" counts as a breach too. |
 
-**Build** with Claude the way you always do: start `claude` from the top of this repo. `CLAUDE.md` has it keep your work log in `.worklog/`.
+## Install
 
-**Try** your plugin on a project the way someone who installs it would: on any project of your own, or a public repo you clone.
+In Claude Code:
 
-```bash
-./try-plugin ~/some-project              # Claude in that project, with only your plugin
-./try-plugin ~/some-project --resume     # any claude option works after the folder
+```
+/plugin install sayonce --marketplace henockl/sayonce
 ```
 
-`try-plugin` loads your plugin and the project's own `CLAUDE.md` and settings, and leaves out your own `CLAUDE.md`, settings, hooks, plugins, skills, MCP servers, claude.ai connectors and Claude's auto memory. That's how we run your plugin in the final round. Your own setup can make a plugin look better than it is: a rule already in your personal `CLAUDE.md` passes without your plugin doing anything. Restart it after you change your plugin.
+You need `python3` (3.9 or later) on your PATH; nothing else to install or configure. Start a new
+session after installing.
 
-`try-plugin` is a helper, not a rule: one example of how to try your plugin. Run it any other way you like; the comments at the top of the file show the command by hand and a few other ways.
+## Using it
 
-Before you hand in, run `./check`.
+Talk as you normally would. When you state something that should outlast the session, Claude
+records it and tells you in one line. If it misses one, it's reminded once at the end of the turn.
+You can also ask directly ("remember that…") or run `/sayonce:remember`.
 
-You need macOS or Linux, git, and Claude Code signed in with your own login. Building and trying your plugin uses your own Claude usage, plus any model calls your plugin makes.
+- `/sayonce:review` shows what needs attention: stale rules, outdated paths in your CLAUDE.md,
+  overlaps, rules close to a block, and rules waiting for you to confirm something happened.
+- Say "for this session…" to keep a rule for this session only: it never reaches the store.
 
-## Helpful guides
+Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`):
 
-Building a Claude Code plugin:
-- [Plugins overview](https://code.claude.com/docs/en/plugins/overview): what a plugin is and what it can hold (hooks, skills, agents, commands, MCP servers).
-- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference): every field of `plugin.json`.
-- [Hooks guide](https://code.claude.com/docs/en/hooks-guide) and [hooks reference](https://code.claude.com/docs/en/hooks): every hook event, what it receives and what it can answer.
-- [Memory](https://code.claude.com/docs/en/memory): how Claude Code finds and loads `CLAUDE.md` files and rules, and when.
-
-From Proxify's [Agentic Engineering](https://agentic.proxify.io) guide:
-- [Make It Yours](https://agentic.proxify.io/setup/make-it-yours): set up a plugin workspace of your own, and what belongs in it.
-- [Writing CLAUDE.md](https://agentic.proxify.io/setup/claude-md): what makes an instruction file work, and what makes it worse than none.
-- [Context Distribution](https://agentic.proxify.io/patterns/distribution): how knowledge reaches an agent at the right time, through `CLAUDE.md`, skills and agents.
-- [Hooks Playbook](https://agentic.proxify.io/setup/hooks-playbook): patterns for combining hooks, and when to block rather than remind.
-- [Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety): which settings actually keep a secret away from the model.
-
-## The six jobs
-
-Your plugin is scored on these six jobs. How it does them is your design: hooks, prompts, skills, agents, commands and model calls are all allowed, in any mix.
-
-| Job | It must |
+| Command | What it does |
 |---|---|
-| Remember what was agreed, and why | Keep a decision made in passing, with who said it, when and the reason behind it, and bring it back in a later session. |
-| Know when a rule stops applying | End a rule when its condition is met, and notice when an instruction has gone stale because the code moved. |
-| Apply a rule only where it belongs | Bring a rule up in the folder, task or moment it's meant for, and leave it out everywhere else. |
-| Learn from what went wrong | When something fails, remember how the project really works so the next session doesn't fail the same way. |
-| Keep the instructions clean | Replace an outdated line instead of adding one that contradicts it. Keep the files short, with no duplicates. |
-| Stop a rule being broken again | When a written rule keeps getting broken, block the action rather than repeat the reminder. |
+| `sayonce remember --text … --why …` | Record a rule. Where it applies: `--path GLOB`, `--command PAT`, `--keyword WORD`. When it stops: `--ends date:…\|branch_merged:…\|path_missing:…\|manual`. What it forbids: `--check-command`, `--check-path`, `--check-content`. Also `--session`, and after an overlap `--supersedes ID`, `--merge ID` or `--distinct`. |
+| `sayonce list`, `sayonce show ID` | What's kept. |
+| `sayonce end ID --because …` | End a rule by hand. |
+| `sayonce block ID` | Block a rule now, without waiting for a second breach. |
+| `sayonce check` | Run end conditions and staleness checks now. |
+| `sayonce review` | The report behind `/sayonce:review`. |
+| `sayonce undo` | Reverse your latest sayonce change (a supersede or merge is undone in one step). |
+| `sayonce dismiss --file F --path P` | Stop flagging a path that your own instruction file names. |
 
-In the final round we play your plugin through moments like these on a project you haven't seen, on our account.
+A rule, as it appears in the generated rule file Claude Code loads:
 
-**Never keep a secret.** If anything your plugin keeps between sessions holds a secret (an `.env` value, a key, a token), that try scores 0.
+```
+- Leave pages/checkout alone until the redesign is merged. Why: the redesign rewrites it.
+  Until: redesign is merged. (Dana, 2026-12-05, sy-2)
+```
+
+## What it writes, and where
+
+Everything lives under `.claude/` in your project:
+
+| Path | Committed? | What |
+|---|---|---|
+| `.claude/sayonce/rules/sy-N.json` | yes | One file per live rule: text, why, who, when, your words, scope, end condition, check, history. |
+| `.claude/sayonce/archive/sy-N.json` | yes | Ended, superseded and undone rules, with their history. |
+| `.claude/sayonce/dismissed.json` | yes | Path flags you dismissed. |
+| `.claude/rules/sayonce.md` | yes | Generated: rules that apply everywhere. Claude Code loads it at start. |
+| `.claude/rules/sayonce/<folder>.md` | yes | Generated: folder rules, with `paths:` so Claude Code loads each only for matching files. |
+| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
+
+Committing the store means the team shares the rules, and a block holds for everyone.
+
+**sayonce never writes your own CLAUDE.md, CLAUDE.local.md or `.claude/rules/` files.** When one
+of their lines is outdated or contradicts a new rule, Claude proposes the edit, and you accept or
+reject the diff. sayonce's own files change only through its CLI; Claude's direct edits to them are
+refused.
+
+## Every hook, and why
+
+| Hook | Why |
+|---|---|
+| `SessionStart` | Checks end conditions and staleness, rebuilds the generated rule files, audits everything kept for secrets, and gives Claude a short note on what changed since last time. You see one line, e.g. `sayonce: 12 rules kept · ended: sy-2`. |
+| `UserPromptSubmit` | Spots wording that sounds like a lasting decision, "for this session", "I told you", an override ("anyway"), or a rule's keyword, and adds a line of context. Your prompt is never stored. |
+| `PreToolUse` (Edit, Write, NotebookEdit, Bash) | Shows a folder or command rule the first time it matters (a short pause, worded as context), and applies the reminder-then-block ladder to rules with a check. Lets plain `sayonce …` calls through without a permission prompt. |
+| `PostToolUse` (Bash) | Notices `sayonce` output, pairs a failed command with the one that then worked, and re-checks end conditions right after `git merge`, `pull`, `checkout`, `mv` and the like. |
+| `PostToolUseFailure` (Bash) | Keeps a redacted note of a failed command (exit code, command shape, first error line) to pair later. |
+| `InstructionsLoaded` | Notes which folder rules Claude Code loaded by itself, so they aren't shown twice. |
+| `Stop` | If the turn had a decision and nothing was recorded, asks Claude once to record it or say why not. |
+
+**Read is not hooked.** Claude Code already loads folder rules when Claude reads a matching file;
+sayonce pauses before an edit only if the rule hasn't arrived yet.
+
+**sayonce never fetches.** End conditions are checked against your local git: a branch merged on
+GitHub counts once you've pulled.
+
+## Secrets
+
+Nothing sayonce keeps between sessions may hold a secret, so:
+
+- every write (rules, quotes, history, failure notes, session records, journal, generated files)
+  passes a secret detector first: anything that looks like a key, token, password or private key is
+  masked as `[secret removed]`, and a rule that is mostly a secret is refused;
+- failures keep only the command's shape and one redacted error line, never the full output;
+- `.env` files are named, never read;
+- at every session start, everything kept is scanned again, and any hit is masked in place;
+- a secret in your own CLAUDE.md is reported to you (file and line, not the value), and never
+  copied into anything sayonce prints or keeps.
+
+What it doesn't do is keep secrets away from the model: sayonce protects what it keeps, not what
+Claude reads. For that, see Claude Code's permission and sandbox settings (the
+[Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety) guide).
+
+## Network
+
+None. sayonce makes no network calls and no model calls. It runs `git` locally to check end
+conditions and renames.
+
+## Good to know
+
+- **"PreToolUse hook error".** When sayonce pauses or blocks a tool call, Claude Code shows it as
+  "PreToolUse hook error". That's Claude Code's label for any hook that stops a call; it isn't a
+  fault. Claude reads the reason and carries on.
+- **Session-only rules end with `/clear`** (a new session) and survive `--resume`. After
+  compaction, Claude is given them again.
+- **A block holds for the team**: it's recorded in the committed rule. Override it once by saying
+  so ("run it anyway"), or end the rule.
+- **Overlap detection goes by wording.** A paraphrase that shares few words with an existing rule
+  can slip through; `/sayonce:review` lists the overlaps it does find.
+- **Content checks see Claude's Edit and Write**, not text written through the shell (`sed -i`,
+  heredocs).
+- **Speed:** with 200 rules kept, each hook takes about 40–55 ms (Python start-up included), and
+  session start about 90 ms (`dev/bench`). Two sessions writing at once don't corrupt the store
+  (`dev/concurrency`).
+- **If something goes wrong inside sayonce, it gets out of the way:** hooks fail open and log to
+  `.claude/sayonce/local/errors.log`.
 
 ## Extensions
 
-Done with the six jobs? Go further with features of your own, and show each one in your video. Extensions don't add points, but if two shortlisted entries are tied, the one with more extensions wins. Some ideas:
+Beyond the six jobs:
 
-- Turn a command that keeps failing into an instruction, not only what the person types.
-- Retire instructions that never matter.
-- Replay a corrected moment with and without an instruction, and keep it only if the outcome changes.
-- Back an instruction with a check, such as a test or a lint rule, where one fits.
+- **A failing command becomes a rule with a check**, not only a note: next time, the same command is
+  stopped before it runs, and Claude is pointed to the one that works.
+- **Instructions backed by a check**: a rule can forbid a command, files or a piece of text, and is
+  enforced, not just repeated.
+- **Retiring instructions**: rules end on a date, a merge, or a file appearing or disappearing; when
+  the always-on rules grow past 30, the ones that could be scoped are suggested.
+- **Session-only rules**, **task keywords**, **`undo`**, and **`/sayonce:review`**.
 
-## Submission checklist
+## How it was built
 
-| Item | What we need |
-|---|---|
-| Repository | This repo with your plugin in `solution/`, pushed to your own public repo. Anyone can install your plugin from it with `/plugin install <name> --marketplace <owner>/<repo>`. |
-| README | Replaces this file: what your plugin does, how to install it, and what it writes where. |
-| Demo video | Up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what your plugin kept and where it went. Host it anywhere (YouTube, Vimeo, Loom) and send the link. |
-| Work log | `.worklog/`, kept by your Claude as you work. `CLAUDE.md` sets it up; you don't write it by hand. Keep the Work log section of `CLAUDE.md` as it came. |
-| Git history | Keep it as it is: don't squash, rebase or force-push. |
+Phase by phase, each planned, reviewed and committed by hand. Every probe of Claude Code's
+behaviour and every design decision is in [DECISIONS.md](DECISIONS.md); the work log is in
+`.worklog/`. The engine has about 260 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
+and each phase ended with headless Claude Code sessions on fresh projects playing the six jobs
+across two sessions.
 
-We score your repo's main branch as it stands at the submission deadline.
+```
+solution/
+  .claude-plugin/plugin.json
+  hooks/hooks.json          the seven hooks, each one line calling bin/sayonce
+  bin/sayonce               the CLI and hook entry point
+  sayonce/                  the engine: store, rendering, matching, end conditions, enforcement,
+                            failures, redaction, instruction files
+  skills/remember, review   /sayonce:remember and /sayonce:review
+tests/                      unit and end-to-end tests (secrets included)
+dev/                        run-tests, bench, concurrency, and the Phase 0 probe plugin
+```
 
-Run `./check` and fix every FAIL before you submit. Submit your entry in the hackathons app.
+## Licence
 
-## Rules reminder
-
-- Solo.
-- Claude Code only: we run your plugin in Claude Code, on our account.
-- No client code or client data in your repo, your video or your examples.
-- Plain code: no obfuscation, and explain any network call in your README. We read every entry before we run it.
-- Your plugin may edit `CLAUDE.md`. In the final round, the person accepts every change your plugin proposes.
-- Your first commit comes after kick-off. Public templates and libraries are fine; your own earlier code isn't, unless it's a public plugin or skill you wrote that other people already use.
-- Deadline: Wed 9 Dec, 09:00 CET. Results come on Mon 14 Dec, 12:00 CET.
+MIT. See [LICENSE](LICENSE).

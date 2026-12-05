@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""dev/concurrency [seconds]: two sessions writing to one project at once (approach U15).
+
+Two worker processes, each a "session", record, end, supersede, merge and undo rules and fire
+hooks in a loop. Afterwards: every kept file parses, rule ids are unique, each record sits in the
+folder its status says, the renders match the ledger, and no temporary or lock file is left.
+"""
+import glob
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(REPO, "solution", "bin", "sayonce")
+sys.path.insert(0, os.path.join(REPO, "solution"))
+
+
+def run(root, sid, args, data=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SAYONCE"))}
+    env.update(SAYONCE_ROOT=root, CLAUDE_PROJECT_DIR=root, SAYONCE_SESSION_ID=sid)
+    return subprocess.run([sys.executable, BIN] + args, cwd=root, env=env, capture_output=True, text=True,
+                          input=json.dumps(data) if data is not None else None)
+
+
+def worker(root, name, seconds):
+    rnd = random.Random(name)
+    sid = "session-" + name
+    end = time.time() + seconds
+    counts = {"ops": 0, "crashes": []}
+    while time.time() < end:
+        live = [os.path.basename(p)[:-5] for p in glob.glob(os.path.join(root, ".claude/sayonce/rules/*.json"))]
+        n = rnd.randrange(10 ** 6)
+        op = rnd.choice(["remember", "remember", "end", "supersede", "merge", "undo", "hooks"])
+        if op == "remember" or not live:
+            args = ["remember", "--text", "%s rule %d about module %d" % (name, n, n % 7), "--why", "w%d" % n,
+                    "--distinct"] + rnd.choice([[], ["--path", "src/m%d/**" % (n % 5)], ["--command", "t%d" % (n % 5)]])
+        elif op == "end":
+            args = ["end", rnd.choice(live), "--because", "done %d" % n]
+        elif op == "supersede":
+            args = ["remember", "--text", "%s replaces %d" % (name, n), "--why", "w", "--supersedes", rnd.choice(live)]
+        elif op == "merge":
+            args = ["remember", "--text", "%s merged %d" % (name, n), "--why", "w", "--merge", rnd.choice(live)]
+        elif op == "undo":
+            args = ["undo"]
+        else:
+            for event, data in (("UserPromptSubmit", {"session_id": sid, "prompt": "from now on use %d" % n}),
+                                ("PreToolUse", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "t%d x" % (n % 5)}}),
+                                ("PreToolUse", {"session_id": sid, "tool_name": "Edit", "tool_input": {
+                                    "file_path": os.path.join(root, "src/m%d/a.js" % (n % 5)), "old_string": "a", "new_string": "b"}}),
+                                ("PostToolUse", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "ls"},
+                                                 "tool_response": {"stdout": "sayonce: recorded sy-1\n"}}),
+                                ("Stop", {"session_id": sid})):
+                out = run(root, sid, ["hook", event], data)
+                if "Traceback" in out.stderr or out.returncode not in (0, 2):
+                    counts["crashes"].append((event, out.returncode, out.stderr[-300:]))
+            counts["ops"] += 5
+            continue
+        out = run(root, sid, args)
+        counts["ops"] += 1
+        # 0 ok, 2 usage (e.g. the rule was just ended by the other session), 3 overlap: all expected.
+        if "Traceback" in out.stderr or out.returncode not in (0, 2, 3):
+            counts["crashes"].append((args[0], out.returncode, (out.stdout + out.stderr)[-300:]))
+    print(json.dumps(counts))
+
+
+def verify(root):
+    from sayonce import render, store
+    from sayonce.redact import Gate
+    problems = []
+    paths = store.Paths(root)
+    ids = []
+    for folder, live in ((paths.rules, True), (paths.archive, False)):
+        for p in glob.glob(os.path.join(folder, "*.json")):
+            try:
+                rec = json.load(open(p))
+            except ValueError as exc:
+                problems.append("unparsable %s: %s" % (p, exc))
+                continue
+            ids.append(rec["id"])
+            if (rec.get("status") in ("active", "stale")) != live:
+                problems.append("%s is %s but sits in %s" % (rec["id"], rec.get("status"), os.path.basename(folder)))
+    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if dupes:
+        problems.append("ids kept twice: %s" % dupes)
+    for p in glob.glob(os.path.join(paths.local, "**", "*.json*"), recursive=True):
+        text = open(p).read()
+        try:
+            [json.loads(l) for l in text.splitlines() if l.strip()] if p.endswith(".jsonl") else json.loads(text)
+        except ValueError as exc:
+            problems.append("unparsable %s: %s" % (p, exc))
+    left = [p for p in glob.glob(os.path.join(root, ".claude", "**", "*"), recursive=True)
+            if os.path.basename(p).startswith(".tmp-") or p.endswith(".lock")]
+    left += [p for p in glob.glob(os.path.join(root, ".claude", "**", ".tmp-*"), recursive=True)]
+    if left:
+        problems.append("left behind: %s" % sorted(set(left)))
+    before = {p: open(p).read() for p in glob.glob(os.path.join(root, ".claude/rules/**/*.md"), recursive=True)}
+    render.render_all(paths, Gate(root))
+    after = {p: open(p).read() for p in glob.glob(os.path.join(root, ".claude/rules/**/*.md"), recursive=True)}
+    if before != after:
+        problems.append("renders didn't match the ledger: %s" % sorted(set(before) ^ set(after)
+                                                                     or [p for p in before if before[p] != after.get(p)]))
+    return problems, len(ids)
+
+
+def main():
+    seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+    root = os.path.realpath(tempfile.mkdtemp(prefix="sayonce-conc-"))
+    try:
+        subprocess.run("git init -q -b main && git config user.name Pair && git config user.email p@example.invalid "
+                       "&& echo x > a && git add -A && git commit -qm i", shell=True, cwd=root, check=True)
+        procs = [subprocess.Popen([sys.executable, __file__, "--worker", root, name, str(seconds)],
+                                  stdout=subprocess.PIPE, text=True) for name in ("A", "B")]
+        results = [json.loads(p.communicate()[0].strip().splitlines()[-1]) for p in procs]
+        problems, kept = verify(root)
+        ops = sum(r["ops"] for r in results)
+        crashes = [c for r in results for c in r["crashes"]]
+        print("2 sessions, %d s: %d operations, %d rule records kept" % (seconds, ops, kept))
+        for c in crashes[:5]:
+            print("  crash: %s exit %s: %s" % c)
+        for p in problems:
+            print("  problem: %s" % p)
+        print("OK" if not crashes and not problems else "FAILED")
+        return 0 if not crashes and not problems else 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+        worker(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    else:
+        sys.exit(main())

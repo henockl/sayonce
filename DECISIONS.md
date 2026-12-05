@@ -1,6 +1,22 @@
 # Design decisions and probe results
 
-This file records what was tested and decided while building. Newest phase first.
+This file records what was tested and decided while building, in phase order.
+
+**Index**
+
+- [Phase 0: probe results](#phase-0-probe-results-2026-12-05): what Claude Code actually does
+  (U1–U28), including hook cost (U11) and concurrent sessions (U15, measured in Phase 8)
+- [Phase 3](#phase-3-decisions-2026-12-05): scoped delivery (job 3)
+- [Phase 4](#phase-4-decisions-2026-12-05): end conditions and staleness (job 2)
+- [Phase 5](#phase-5-decisions-2026-12-05): blocking broken rules (job 6)
+- [Phase 6](#phase-6-decisions-2026-12-05): learning from failures (job 4)
+- [Phase 7](#phase-7-decisions-2026-12-05) and [7a](#phase-7a-decisions-2026-12-05): piped
+  failures, Stop, session-only rules, "I told you", content checks, the secret audit
+- [Phase 7b](#phase-7b-decisions-2026-12-05): your own instruction files, undo, review (job 5)
+- [Phase 8](#phase-8-decisions-2026-12-05): hand-in
+
+Phases 1 and 2 (store, CLI, capture, overlap) were built to the plan as written; their choices are
+in the approach and the code.
 
 ## Phase 0: probe results (2026-12-05)
 
@@ -18,7 +34,8 @@ used `claude -p`; the behaviour tests (U6, U26) used the default model, the rest
 | U6 | `PreToolUse` context reaches Claude in time | **Partly** | Context attached to an Edit arrived after that edit was written. Claude wrote `ping()` without the required docstring, then made a second edit to add it. The same context was injected again on the second edit. | Needs a choice (see proposals, P2). Dedupe confirmed necessary. |
 | U7 | A hook `allow` removes the permission prompt for plain `sayonce …` calls | **Holds (headless)**; interactive check pending | In `-p` mode with Bash not pre-approved, the plain CLI call ran on the hook's `allow`; `sayonce-probe-cli && echo chained` (not allowed by the hook) was refused with "requires approval". | None. Chained calls will prompt; that's acceptable. Interactive check pending. |
 | U9 | A non-zero Bash exit fires `PostToolUseFailure` | **Holds** | `false` and `ls /nope` fired `PostToolUseFailure` only (never `PostToolUse`). `error` = `"Exit code 1\n<stderr>"`. | Failures come from `PostToolUseFailure` only (see proposals, P3). |
-| U11 | Hook cost | **Holds** | About 22 ms per call (Python start-up included) on both Pythons, with the probe's small workload. | Leaves ~125 ms for the engine. Re-measure with 200 rules in Phase 8. |
+| U11 | Hook cost | **Holds** | About 22 ms per call (Python start-up included) on both Pythons, with the probe's small workload. | Leaves ~125 ms for the engine. **Phase 8, 200 rules (`dev/bench`):** worst p95 90 ms (SessionStart, once a session); every per-call hook 41–55 ms p95, of which ~17 ms is Python start-up; Python 3.9.6 and 3.14.7. |
+| U15 | Two sessions in one project don't corrupt the store | **Holds** (Phase 8) | `dev/concurrency`: two processes recording, ending, superseding, merging, undoing and firing hooks: 1,127 operations in 30 s (Python 3.14.7) and 2,493 in 60 s (3.9.6). No crash; every file parses; ids unique; each record in the folder its status says; renders match the ledger; no temporary or lock file left. | One file per rule, atomic rename and per-file locks are enough. |
 | U13 | Hook/CLI writes under `.claude/` cause no prompts or `ConfigChange` | **Holds; new finding** | No `ConfigChange` events and no prompts when a hook or the CLI process wrote under `.claude/`. But a Bash command that itself names a `.claude/` path (Claude writing the file with a heredoc) was held for approval even with Bash allowed. The CLAUDE.md diff prompt needs the interactive check. | All writes under `.claude/` go through the CLI or hooks, never through Claude-written shell commands. Skills must say so. |
 | U19 | Skill frontmatter for user-invoked skills | **Holds** (read the skills page) | `disable-model-invocation: true` = only the user can run it (and its description leaves Claude's context); `user-invocable: false` = only Claude. Skills also accept `paths`, `allowed-tools`, `argument-hint`, `$ARGUMENTS`, and `${CLAUDE_SESSION_ID}`, `${CLAUDE_PLUGIN_ROOT}` substitution. Plugin skills are `/sayonce:<name>`. | `remember`: invocable by both; `review`, `tidy`: `disable-model-invocation: true`. |
 | U20 | Trust dialog on a fresh project | Pending | Interactive check. | |
@@ -294,6 +311,26 @@ Accepted by the user after review (2026-12-05).
   Code's own `CLAUDE_ENV_FILE`. A test runs every command and hook against CLAUDE.md,
   CLAUDE.local.md, `.claude/CLAUDE.md` and a `.claude/rules` file holding secrets, and checks
   they're byte-identical afterwards.
+
+### Phase 8 decisions (2026-12-05)
+
+- **Licence: MIT**, as a LICENSE file at the repo root and `"license": "MIT"` in `plugin.json`
+  (the plugin directory's checks require one; the hackathon's `./check` doesn't). Copyright line:
+  `henockl`, the GitHub handle already public in the manifest.
+- **No icon** (a plugin-directory warning only).
+- **Demo project: a made-up web shop** set up for the video (no client code), so each moment
+  can be repeated while recording.
+- **Version 1.0.0** for the hand-in.
+
+### Phase 8: found while building
+
+- **U11 and U15 hold** (rows above): worst p95 90 ms with 200 rules; two sessions writing at once
+  for 30 s and 60 s left the store consistent.
+- **Open, waiting for the user: a fix that only sets an environment variable isn't learned.** In
+  the demo rehearsal, `npm run e2e` failed and `MOCK_PAYMENTS=1 npm run e2e` worked. Splitting a
+  command drops leading `VAR=value` assignments, so the success looks like the same command and,
+  by design, nothing is learned. A `needs_env` pair kind would store the variable's name only,
+  never its value.
 
 ### Still open
 

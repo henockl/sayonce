@@ -4,7 +4,7 @@ Hooks decide when; the session's own Claude decides what; this package does the 
 (storing, rendering, redacting). Standard library only, Python 3.9 compatible.
 """
 
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 
 # Environment variables. SessionStart exports both SAYONCE_* through CLAUDE_ENV_FILE.
 ROOT_VAR = "SAYONCE_ROOT"

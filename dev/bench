@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""dev/bench [python]: hook latency with 200 rules kept (approach U11, budget ~150 ms a call).
+
+Builds a throwaway git project with 200 mixed rules (everywhere, folder, command, content checks,
+end conditions), then times each hook the way Claude Code runs it: a fresh process per call.
+"""
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(REPO, "solution", "bin", "sayonce")
+PY = sys.argv[1] if len(sys.argv) > 1 else sys.executable
+RUNS = 30
+WORDS = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa "
+         "quebec romeo sierra tango uniform victor whiskey xray yankee zulu").split()
+
+
+def env(root, **extra):
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SAYONCE"))}
+    e.update(SAYONCE_ROOT=root, CLAUDE_PROJECT_DIR=root, **extra)
+    return e
+
+
+def cli(root, *args):
+    out = subprocess.run([PY, BIN] + list(args), cwd=root, env=env(root), capture_output=True, text=True)
+    if out.returncode != 0:
+        raise SystemExit("setup failed: %s %s" % (args[:4], out.stdout + out.stderr))
+
+
+def build(root):
+    subprocess.run("git init -q -b main && git config user.name Bench && git config user.email b@example.invalid "
+                   "&& mkdir -p src web && echo x > src/a.js && git add -A && git commit -qm i", shell=True,
+                   cwd=root, check=True)
+    for i in range(200):
+        w = " ".join(WORDS[(i + k) % 26] for k in range(3))
+        text = "Rule %d: keep the %s module %s" % (i, w, ["tidy", "small", "typed", "tested"][i % 4])
+        args = ["remember", "--text", text, "--why", "reason %d" % i, "--distinct"]
+        kind = i % 10
+        if kind == 0:
+            pass                                                          # everywhere (20)
+        elif kind in (1, 2, 3):
+            args += ["--path", "src/%s/**" % WORDS[i % 26]]               # folder (60)
+        elif kind in (4, 5):
+            args += ["--command", "tool%d build" % i]                     # command (40)
+        elif kind == 6:
+            args += ["--path", "web/**", "--check-content", "TODO%d(" % i]  # content check (20)
+        elif kind == 7:
+            args += ["--command", "tool%d test" % i, "--check-command", "tool%d test" % i]  # command check (20)
+        elif kind == 8:
+            args += ["--path", "src/%s/**" % WORDS[i % 26], "--ends", "date:2099-01-01"]   # ends (20)
+        else:
+            args += ["--path", "lib/%d/**" % i, "--ends", "path_missing:src/a.js"]        # ends (20)
+        cli(root, *args)
+
+
+def time_hook(root, event, data):
+    times = []
+    for _ in range(RUNS):
+        t = time.perf_counter()
+        out = subprocess.run([PY, BIN, "hook", event], input=json.dumps(data), cwd=root, env=env(root),
+                             capture_output=True, text=True)
+        times.append((time.perf_counter() - t) * 1000)
+        if out.returncode != 0:
+            raise SystemExit("%s failed: %s" % (event, out.stderr))
+    times.sort()
+    return statistics.median(times), times[int(len(times) * 0.95) - 1], times[-1]
+
+
+def main():
+    root = os.path.realpath(tempfile.mkdtemp(prefix="sayonce-bench-"))
+    try:
+        build(root)
+        n = len(os.listdir(os.path.join(root, ".claude", "sayonce", "rules")))
+        sid = "bench-session"
+        cases = [
+            ("SessionStart", {"session_id": sid, "source": "startup", "cwd": root}),
+            ("UserPromptSubmit", {"session_id": sid, "prompt": "Please refactor the alpha module and run the tests."}),
+            ("PreToolUse Edit", {"session_id": sid, "tool_name": "Edit", "tool_input": {
+                "file_path": os.path.join(root, "web", "home.js"), "old_string": "a", "new_string": "b"}}),
+            ("PreToolUse Bash", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "npm run lint"}}),
+            ("PostToolUse Bash", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "ls"},
+                                  "tool_response": {"stdout": "a\nb\n", "stderr": ""}}),
+            ("PostToolUseFailure", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "make x"},
+                                    "error": "make: *** No rule to make target 'x'.  Stop."}),
+            ("Stop", {"session_id": sid, "stop_hook_active": False}),
+        ]
+        print("python %s, %d rules kept, %d runs each (ms: median / p95 / max)" % (
+            subprocess.run([PY, "-c", "import sys;print(sys.version.split()[0])"], capture_output=True,
+                           text=True).stdout.strip(), n, RUNS))
+        t0 = []
+        for _ in range(RUNS):
+            t = time.perf_counter()
+            subprocess.run([PY, "-c", "pass"])
+            t0.append((time.perf_counter() - t) * 1000)
+        print("  %-20s %6.1f  (bare Python start-up, for comparison)" % ("python -c pass", statistics.median(t0)))
+        worst = 0
+        for label, data in cases:
+            event = label.split()[0]
+            med, p95, mx = time_hook(root, event, data)
+            worst = max(worst, p95)
+            print("  %-20s %6.1f / %6.1f / %6.1f" % (label, med, p95, mx))
+        print("worst p95: %.1f ms (budget ~150)" % worst)
+        return 0 if worst <= 150 else 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
