@@ -1,0 +1,89 @@
+{
+ "_note": "Labelled rule pairs for the overlap check (tests/test_match.py); both rules apply everywhere.",
+ "similar": [
+  [
+   "Use pnpm, not npm",
+   "Always use pnpm for installing packages"
+  ],
+  [
+   "Run the tests with make check",
+   "Always run the test suite through make check"
+  ],
+  [
+   "Never commit directly to main",
+   "Don't commit to main directly"
+  ],
+  [
+   "Deploy from the release branch, never main",
+   "Always deploy from the release branch"
+  ],
+  [
+   "Put tests next to the source file",
+   "Tests go next to their source file"
+  ],
+  [
+   "Validate every API handler's input with zod",
+   "API handlers must validate input with zod"
+  ],
+  [
+   "Use the logger in src/log.ts instead of console.log",
+   "Log with src/log.ts, not console.log"
+  ],
+  [
+   "Use snake_case for database columns",
+   "Database columns use snake_case names"
+  ]
+ ],
+ "opposite": [
+  [
+   "Use pnpm, not npm",
+   "Use bun instead of pnpm"
+  ],
+  [
+   "Squash merges into main",
+   "Never squash merges into main"
+  ],
+  [
+   "Mock the database in integration tests",
+   "Don't mock the database in integration tests"
+  ],
+  [
+   "Use moment.js for dates",
+   "Don't use moment.js"
+  ],
+  [
+   "Use REST for the public API",
+   "Use GraphQL for the public API, not REST"
+  ]
+ ],
+ "unrelated": [
+  [
+   "Use pnpm, not npm",
+   "Every API handler must validate its input with zod"
+  ],
+  [
+   "Never commit directly to main",
+   "Use snake_case for database columns"
+  ],
+  [
+   "Use tabs, not spaces",
+   "Use pnpm, not npm"
+  ],
+  [
+   "Run the tests with make check",
+   "Write the docs in British English"
+  ],
+  [
+   "Leave pages/checkout alone",
+   "Put tests next to the source file"
+  ],
+  [
+   "Use the logger in src/log.ts",
+   "Use date-fns for dates"
+  ],
+  [
+   "Keep the public API backwards compatible",
+   "Translations live in locales/"
+  ]
+ ]
+}

@@ -24,6 +24,12 @@ MAX_INJECT_CHARS = 2000
 SESSION_RETENTION_DAYS = 7
 KNOWN_VALUE_MIN = 6
 PLACEHOLDER = "[secret removed]"
+MARKER_MAX_AGE_SECONDS = 60      # a write marker counts only if its history entry is this fresh
+
+# Overlap check (job 5): Jaccard word overlap, lower bar for opposite directions.
+OVERLAP_SIMILAR = 0.4
+OVERLAP_OPPOSITE = 0.3
+OVERLAP_MAX_CANDIDATES = 3
 
 # Exit codes (approach 7.3).
 EXIT_OK = 0

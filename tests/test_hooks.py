@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 
@@ -92,3 +93,95 @@ class GuardTest(ProjectCase):
         out, data = self.hook("PreToolUse", {"tool_name": "Edit",
                                              "tool_input": {"file_path": os.path.join(self.tmp, "x.md")}})
         self.assertIsNone(data)
+
+
+class PromptTest(ProjectCase):
+    def prompt(self, text, sid="s-1"):
+        return self.hook("UserPromptSubmit", {"session_id": sid, "prompt": text})
+
+    def test_nudge_on_decision(self):
+        out, data = self.prompt("Fix the typo. Oh, and from now on we deploy from the release branch.")
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("sayonce remember", ctx)
+        self.assertLess(len(ctx), 400)
+        turn = json.loads(self.read(".claude/sayonce/local/sessions/s-1.json"))["turn"]
+        self.assertTrue(turn["flagged"])
+
+    def test_silent_on_small_talk_but_turn_started(self):
+        out, data = self.prompt("thanks, looks good")
+        self.assertIsNone(data)
+        turn = json.loads(self.read(".claude/sayonce/local/sessions/s-1.json"))["turn"]
+        self.assertEqual((turn["flagged"], turn["recorded"]), (False, []))
+
+    def test_prompt_text_never_stored(self):
+        self.prompt("From now on use the zebracorn-unique-word deploy script.")
+        self.assertNotIn("zebracorn", self.all_kept_text())
+
+
+class BashAllowTest(ProjectCase):
+    def pre(self, command):
+        return self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": command}})[1]
+
+    def test_allowed(self):
+        from helpers import BIN
+        for command in ("sayonce list", 'sayonce remember --text "Use pnpm; not npm" --why "lockfile (pnpm)"',
+                        "sayonce remember --text 'costs $5' --why x", "%s show sy-1" % BIN,
+                        "python3 %s end sy-1 --because done" % BIN):
+            data = self.pre(command)
+            self.assertIsNotNone(data, command)
+            self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")
+
+    def test_left_to_normal_approval(self):
+        for command in ("sayonce list && rm -rf build", "sayonce list | cat", "sayonce list > out",
+                        'sayonce remember --text "$(id)" --why x', "sayonce remember --text `id` --why x",
+                        "X=1 sayonce list", "sayonce hook SessionStart", 'echo "sayonce list"',
+                        "/usr/local/bin/other list", "sayonce", "sayonce list\nrm x", "ls"):
+            self.assertIsNone(self.pre(command), command)
+
+
+class MarkerScanTest(ProjectCase):
+    def post(self, response, sid="hook-sess"):
+        return self.hook("PostToolUse", {"session_id": sid, "tool_name": "Bash",
+                                         "tool_input": {"command": "whatever"}, "tool_response": response})
+
+    def turn(self, sid="hook-sess"):
+        path = ".claude/sayonce/local/sessions/%s.json" % sid
+        return json.loads(self.read(path))["turn"]["recorded"] if self.exists(path) else []
+
+    def history(self, rid="sy-1"):
+        return json.loads(self.cli("show", rid, "--json").stdout)["history"]
+
+    def test_plain_json_and_odd_shapes(self):
+        plain = self.remember().stdout
+        js = self.cli("remember", "--text", "Two", "--why", "b", "--json").stdout
+        self.post({"stdout": plain, "stderr": "", "interrupted": False})
+        self.post({"stdout": "chained first\n" + js, "stderr": ""})
+        self.assertEqual(self.turn(), ["sy-1", "sy-2"])
+
+    def test_session_stamp_corrected(self):
+        out = self.remember(env=clean_env(SAYONCE_ROOT=self.root, SAYONCE_SESSION_ID="env-sess"))
+        self.assertEqual(self.history()[-1]["session"], "env-sess")
+        self.post({"stdout": out.stdout})
+        self.assertEqual(self.history()[-1]["session"], "hook-sess")
+        self.remember("Second rule here", "because", "--distinct")
+        self.post({"stdout": "sayonce: recorded sy-2"})
+        self.assertEqual(self.history("sy-2")[-1]["session"], "hook-sess")
+
+    def test_rejected_markers(self):
+        self.remember()
+        path = os.path.join(self.root, ".claude/sayonce/rules/sy-1.json")
+        rec = json.load(open(path))
+        rec["history"][-1]["at"] = "2026-01-01T00:00:00Z"
+        with open(path, "w") as f:
+            json.dump(rec, f)
+        self.post({"stdout": "old log: sayonce: recorded sy-1\nsayonce: recorded sy-77\nsayonce: pending sp-1"})
+        self.assertEqual(self.turn(), [])
+        self.assertNotIn("session", self.history()[-1])
+
+    def test_fast_path_and_other_tools(self):
+        self.remember()
+        out, data = self.post({"stdout": "nothing to see"})
+        self.assertIsNone(data)
+        self.hook("PostToolUse", {"session_id": "hook-sess", "tool_name": "Read",
+                                  "tool_response": {"content": "sayonce: recorded sy-1"}})
+        self.assertEqual(self.turn(), [])

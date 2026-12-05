@@ -19,7 +19,7 @@ class SecretsEndToEndTest(ProjectCase):
                 args = {"--text": "Deploy with care", "--why": "the release script is fragile"}
                 value = "remember %s when deploying the api" % text
                 args[field] = value
-                argv = ["remember"]
+                argv = ["remember", "--distinct"]
                 for k, v in args.items():
                     argv += [k, v]
                 if field == "--ends-text":
@@ -48,3 +48,21 @@ class SecretsEndToEndTest(ProjectCase):
         subprocess.run([sys.executable, BIN, "hook", "SessionStart"], input='{"session_id": 5, "x": "%s"' % token,
                        env=clean_env(CLAUDE_PROJECT_DIR=self.root), capture_output=True, text=True)
         self.assert_no_trace([canaries()[0][2]])
+
+    def test_phase_2_paths(self):
+        import json
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        self.hook("UserPromptSubmit", {"session_id": "s-1",
+                                       "prompt": "From now on use the key %s for deploys" % canary_text})
+        self.remember("Use pnpm, not npm", "lockfile")
+        out = self.cli("remember", "--text", "Use bun, not pnpm", "--why", "installs are much faster and the team agreed, see %s" % canary_text,
+                       "--supersedes", "sy-1", "--quote", "we are switching the whole repository over to bun now %s" % canary_text)
+        self.cli("remember", "--text", "Use bun, not npm, everywhere", "--why", "one tool for every package in the repository %s" % canary_text,
+                 "--merge", "sy-2", "--quote", "please merge these two rules into a single one %s" % canary_text)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        merged = self.cli("remember", "--text", "Use bun, not npm, everywhere", "--why", "x" * 5,
+                          "--merge", "sy-2")
+        self.hook("PostToolUse", {"session_id": "s-1", "tool_name": "Bash",
+                                  "tool_response": {"stdout": merged.stdout + "\n" + canary_text}})
+        self.assert_no_trace([fragment])
+        self.assertEqual(json.loads(self.read(".claude/sayonce/local/sessions/s-1.json"))["turn"]["recorded"], ["sy-2"])

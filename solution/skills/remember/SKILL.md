@@ -1,0 +1,63 @@
+---
+name: remember
+description: Record a lasting project decision, rule or constraint with sayonce, with who said it, when and why. Use when the user states how things are done in this project from now on (a tool to use or avoid, a convention, something to leave alone until an event), corrects a standing practice, or asks you to remember a rule. Not for one-off requests.
+argument-hint: "[the decision, in the user's words]"
+---
+
+# Record a project decision with sayonce
+
+sayonce keeps this project's rules in `.claude/sayonce/` and renders them into
+`.claude/rules/sayonce.md` and `.claude/rules/sayonce/`. Those files change only through its
+CLI: never edit them by hand (edits are refused). The CLI is `sayonce` on PATH, or
+`${CLAUDE_PLUGIN_ROOT}/bin/sayonce`.
+
+If arguments were given, they are the decision to record: $ARGUMENTS
+
+## 1. Decide whether it is a lasting rule
+
+Record it only if it should still hold in a later session: "from now on", "we use", "never",
+"leave X alone until Y". A request for this task only ("use a set here", "skip the lint for
+now") is not a rule; don't record it.
+
+## 2. Fill the fields
+
+Run the command on its own, with nothing chained (no `;`, `&&`, pipes, redirects or `$?`):
+a plain call runs without a permission prompt, and errors are reported anyway.
+
+```
+sayonce remember --text "<the rule, as an instruction>" --why "<the user's reason>" \
+  --quote "<the user's exact words>" [--path GLOB]... [--ends TYPE:VALUE --ends-text "..."] \
+  [--instead "..."] [--kind decision|rule|constraint]
+```
+
+- `--text`: one sentence, as an instruction: "Use pnpm, not npm."
+- `--why`: the reason the user gave. If they gave none, ask for it in one short question.
+- `--quote`: the user's own words, exactly as they said them.
+- `--path`: only when the rule is about some files, e.g. `--path "src/api/**"`. With no
+  scope it applies everywhere.
+- `--ends`: when it holds only until something happens: `date:2026-12-31`,
+  `branch_merged:<branch>`, `path_missing:<path>`, `manual`. Add `--ends-text` in words.
+- `--instead`: what to do instead of the forbidden thing, only when the text doesn't already
+  say it. Never the forbidden thing itself:
+  for "use pnpm, not npm" there is no `--instead`; for "don't edit src/gen, change the
+  schema" it is `--instead "change schema/*.graphql and run codegen"`.
+
+Never put a secret value (a key, token, password or `.env` value) in any field; describe it
+instead ("the staging API key").
+
+## 3. If it exits with 3
+
+A kept rule is similar or opposite; nothing was written. The output lists the rules. Choose:
+
+- `--supersedes ID`: the new rule replaces the old one (the old one is archived, and the new
+  line takes its place). Use this when the user has changed their mind ("we've switched to bun").
+- `--merge ID`: one rule combining both. Give the combined `--text` and a `--why`; the old
+  rule keeps its id, author and date, and its scope unless you pass scope flags.
+- `--distinct`: they are different rules; keep both.
+
+If the user's new statement plainly reverses the old rule, supersede it and tell them. Otherwise
+show them the rules and ask which they want.
+
+## 4. Tell the user
+
+One line: what was recorded and where, e.g. "Recorded sy-4: use pnpm, not npm (everywhere)."

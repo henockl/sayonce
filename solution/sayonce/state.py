@@ -46,13 +46,37 @@ def save_session(paths, session_id, data, gate):
                      json.dumps(data, indent=2, ensure_ascii=False) + "\n", gate)
 
 
+def update_session(paths, session_id, gate, change):
+    """Read, change and write a session's state under its lock, so two hooks of one session
+    never lose each other's update."""
+    path = session_file(paths, session_id)
+    with store.lock(paths, path):
+        data = load_session(paths, session_id)
+        data.setdefault("started", store.now())
+        change(data)
+        save_session(paths, session_id, data, gate)
+    return data
+
+
 def touch_session(paths, session_id, gate, **fields):
     """Create or update a session's state file with the given top-level fields."""
-    data = load_session(paths, session_id)
-    data.setdefault("started", store.now())
-    data.update(fields)
-    save_session(paths, session_id, data, gate)
-    return data
+    return update_session(paths, session_id, gate, lambda data: data.update(fields))
+
+
+def start_turn(paths, session_id, gate, flagged):
+    """A new turn record (approach 7.6): start time, flag, no recorded ids. Never the prompt."""
+    turn = {"started": store.now(), "flagged": bool(flagged), "recorded": []}
+    return update_session(paths, session_id, gate, lambda data: data.update(turn=turn))
+
+
+def add_recorded(paths, session_id, gate, ids):
+    """Add rule ids confirmed by a write marker (layer 2) to the current turn."""
+    def change(data):
+        turn = data.setdefault("turn", {"started": None, "flagged": False, "recorded": []})
+        for rule_id in ids:
+            if rule_id not in turn.setdefault("recorded", []):
+                turn["recorded"].append(rule_id)
+    return update_session(paths, session_id, gate, change)
 
 
 def prune(paths, days=SESSION_RETENTION_DAYS, now=None):

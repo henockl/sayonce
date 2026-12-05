@@ -3,12 +3,16 @@
 Every handler is wrapped: on any exception the event name and exception type go to the error
 log, nothing is printed, and the process exits 0, so a broken memory plugin never blocks work.
 """
+import calendar
 import json
 import os
+import re
+import shlex
 import sys
+import time
 
-from . import ROOT_VAR, SESSION_VARS
-from . import project, render, state, store
+from . import MARKER_MAX_AGE_SECONDS, ROOT_VAR, SESSION_VARS
+from . import cues, project, render, state, store
 from .redact import Gate, SecretRefused
 
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -51,9 +55,15 @@ def describe(ctx, count):
         "refused. The CLI is `sayonce` on PATH, also at %s." % cli,
         "Commands: `sayonce remember --text \"<rule>\" --why \"<reason>\"` records a rule "
         "(add `--path GLOB` to scope it to files, `--ends TYPE:VALUE` for when it stops applying, "
-        "e.g. date:2026-12-31, branch_merged:<branch>, path_missing:<path>; `--instead \"...\"` for "
-        "the alternative; `--quote \"<the user's words>\"`). `sayonce end <id> --because \"...\"` "
-        "ends one. `sayonce list` shows them.",
+        "e.g. date:2026-12-31, branch_merged:<branch>, path_missing:<path>; `--instead \"...\"` only "
+        "for an alternative the rule text doesn't already state; `--quote \"<the user's words>\"`). "
+        "`sayonce end <id> --because \"...\"` ends one. `sayonce list` shows them.",
+        "Run each sayonce command on its own, with nothing chained (no `;`, `&&`, pipes, "
+        "redirects or `$?`): plain calls run without a permission prompt, and failures are "
+        "reported anyway.",
+        "If `remember` exits with 3, a kept rule is similar or opposite: ask the user, then re-run "
+        "with `--supersedes ID` (the new rule replaces it), `--merge ID` (one rule; give the "
+        "combined --text and --why) or `--distinct` (keep both).",
         "Rules kept now: %d." % count,
     ]
     return "\n".join(lines)
@@ -98,7 +108,69 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show")
+_OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
+_IN_DOUBLE_BAD = set("`$\n\r")
+
+
+def _shell_is_plain(command):
+    """No shell features that could run anything besides the one command (approach 7.4)."""
+    quote = None
+    escaped = False
+    for ch in command:
+        if escaped:
+            escaped = False
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            elif ch in _IN_DOUBLE_BAD:
+                return False
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch in _OUTSIDE_QUOTES_BAD:
+            return False
+    return quote is None and not escaped
+
+
+def is_plain_cli_call(command, cli):
+    """One plain `sayonce <remember|end|list|show> ...` call and nothing else (U7)."""
+    if not isinstance(command, str) or not command.strip() or not _shell_is_plain(command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if words and os.path.basename(words[0]) in ("python3", "python"):
+        words = words[1:]
+    if len(words) < 2:
+        return False
+    head = words[0]
+    if head != "sayonce" and os.path.realpath(head) != os.path.realpath(cli):
+        return False
+    return words[1] in CLI_SUBCOMMANDS
+
+
+def _allow(reason):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "allow",
+                                   "permissionDecisionReason": reason}}
+
+
 def pre_tool_use(data, ctx):
+    if data.get("tool_name") == "Bash":
+        command = (data.get("tool_input") or {}).get("command")
+        if is_plain_cli_call(command, cli_path(ctx.env)):
+            return _allow("sayonce's own CLI; it reads and writes only this project's sayonce files")
+        return None
     if data.get("tool_name") not in EDIT_TOOLS:
         return None
     tool_input = data.get("tool_input") or {}
@@ -115,7 +187,80 @@ def pre_tool_use(data, ctx):
     return None
 
 
-HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use}
+# ---------------------------------------------------------------- UserPromptSubmit
+
+NUDGE = ("sayonce: the user's message above may contain a lasting project decision or rule. If it "
+         "does, record it with one plain `sayonce remember --text ... --why ... --quote \"<their words>\"` (add "
+         "`--path` / `--ends` when it applies only to some files or until something happens). If it "
+         "is a one-off request, nothing needs recording.")
+
+
+def user_prompt_submit(data, ctx):
+    found = cues.detect(data.get("prompt"))
+    sid = data.get("session_id")
+    if sid:
+        state.ensure(ctx.paths, ctx.gate)
+        state.start_turn(ctx.paths, sid, ctx.gate, found["flagged"])
+    if not found["flagged"]:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": NUDGE}}
+
+
+# ---------------------------------------------------------------- PostToolUse
+
+MARKER_RE = re.compile(r"sayonce: (\w+) (s[yp]-\d+)")
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            for s in _strings(v):
+                yield s
+    elif isinstance(value, list):
+        for v in value:
+            for s in _strings(v):
+                yield s
+
+
+def _age_seconds(stamp):
+    try:
+        return time.time() - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
+def confirmed_ids(paths, tool_response):
+    """Rule ids named by fresh write markers in a Bash result (approach 7.3, 7.6)."""
+    ids = []
+    for text in _strings(tool_response):
+        for _verb, rule_id in MARKER_RE.findall(text):
+            if not rule_id.startswith("sy-") or rule_id in ids:
+                continue  # sp- (session-only, pending) ids arrive in Phase 7a
+            rec = store.get_rule(paths, rule_id)
+            history = (rec or {}).get("history") or []
+            age = _age_seconds(history[-1].get("at")) if history else None
+            if age is not None and -5 <= age < MARKER_MAX_AGE_SECONDS:
+                ids.append(rule_id)
+    return ids
+
+
+def post_tool_use(data, ctx):
+    if data.get("tool_name") != "Bash":
+        return None
+    sid = data.get("session_id")
+    ids = confirmed_ids(ctx.paths, data.get("tool_response"))
+    if not ids or not sid:
+        return None
+    state.add_recorded(ctx.paths, sid, ctx.gate, ids)
+    for rule_id in ids:
+        store.correct_session(ctx.paths, rule_id, sid, ctx.gate)  # layer 2 is the authority (P1)
+    return None
+
+
+HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use,
+            "UserPromptSubmit": user_prompt_submit, "PostToolUse": post_tool_use}
 
 
 def run(event, stdin=None, stdout=None, env=None):
@@ -125,6 +270,8 @@ def run(event, stdin=None, stdout=None, env=None):
     ctx = None
     try:
         raw = stdin.read()
+        if event == "PostToolUse" and "sayonce: " not in raw:
+            return 0  # fast path: no write marker, nothing to do
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
             data = {}

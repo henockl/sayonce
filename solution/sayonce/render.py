@@ -48,7 +48,7 @@ def _slug(globs, taken):
 
 def desired_files(paths, rules):
     """{absolute path: content} for the current ledger."""
-    live = [r for r in rules if r.get("status") in ("active", "stale")]
+    live = sorted((r for r in rules if r.get("status") in ("active", "stale")), key=store.order_key)
     files = {}
     always = [r for r in live if (r.get("scope") or {}).get("always")]
     if always:

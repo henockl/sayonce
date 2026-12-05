@@ -120,7 +120,7 @@ class LedgerTest(ProjectCase):
 
 class SessionStampTest(ProjectCase):
     def stamp(self, **env_vars):
-        out = self.cli("remember", "--text", "x rule", "--why", "y reason", "--json",
+        out = self.cli("remember", "--text", "x rule", "--why", "y reason", "--json", "--distinct",
                        env=clean_env(SAYONCE_ROOT=self.root, **env_vars))
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)["rule"]["history"][0].get("session")
@@ -130,3 +130,63 @@ class SessionStampTest(ProjectCase):
         self.assertEqual(self.stamp(CLAUDE_CODE_SESSION_ID="b-2"), "b-2")
         self.assertEqual(self.stamp(SAYONCE_SESSION_ID="a-1", CLAUDE_CODE_SESSION_ID="b-2"), "a-1")
         self.assertIsNone(self.stamp())
+
+
+class SupersedeMergeTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = store.Paths(self.root)
+        self.g = Gate(None, {})
+
+    def test_supersede_archives_and_inherits_order(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        store.add_rule(self.paths, fields(text="Two"), self.g, "Dana", None)
+        new = store.add_rule(self.paths, fields(text="Use bun"), self.g, "Lee", "s-2", supersedes=["sy-1"])
+        self.assertEqual(new["order"], 1)
+        self.assertEqual(new["history"][0]["supersedes"], ["sy-1"])
+        old = store.get_rule(self.paths, "sy-1")
+        self.assertEqual(old["status"], "superseded")
+        self.assertEqual(old["history"][-1]["replaced_by"], "sy-3")
+        self.assertEqual(old["history"][-1]["session"], "s-2")
+        self.assertTrue(self.exists(".claude/sayonce/archive/sy-1.json"))
+        ops = [json.loads(l)["op"] for l in self.read(".claude/sayonce/local/journal.jsonl").splitlines()]
+        self.assertEqual(ops[-2:], ["created", "superseded"])
+
+    def test_supersede_needs_active_target(self):
+        with self.assertRaises(store.UsageError):
+            store.add_rule(self.paths, fields(), self.g, "Dana", None, supersedes=["sy-9"])
+        self.assertEqual(store.load_rules(self.paths), [])
+
+    def test_merge_keeps_identity(self):
+        store.add_rule(self.paths, fields(quote="we use pnpm", paths=["web/**"], ends="manual"),
+                       self.g, "Dana", None)
+        rec = store.merge_rule(self.paths, "sy-1", fields(text="Use pnpm everywhere", why="one lockfile",
+                                                          quote="pnpm in every package"), self.g, "Lee", "s-2")
+        self.assertEqual((rec["id"], rec["who"], rec["quote"]), ("sy-1", "Dana", "we use pnpm"))
+        self.assertEqual(rec["scope"]["paths"], ["web/**"])
+        self.assertEqual(rec["ends"]["type"], "manual")
+        last = rec["history"][-1]
+        self.assertEqual((last["event"], last["by"], last["quote"], last["session"]),
+                         ("merged", "Lee", "pnpm in every package", "s-2"))
+        self.assertEqual(last["prev"]["text"], "Use pnpm")
+        self.assertEqual(json.loads(self.read(".claude/sayonce/local/journal.jsonl").splitlines()[-1])["op"], "merged")
+
+    def test_merge_with_scope_flags_replaces_scope(self):
+        store.add_rule(self.paths, fields(paths=["web/**"]), self.g, "Dana", None)
+        rec = store.merge_rule(self.paths, "sy-1", fields(always=True), self.g, "Lee", None)
+        self.assertTrue(rec["scope"]["always"])
+        rec = store.merge_rule(self.paths, "sy-1", fields(paths=["src/**"]), self.g, "Lee", None)
+        self.assertEqual(rec["scope"]["paths"], ["src/**"])
+
+    def test_merge_requires_why(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        with self.assertRaises(store.UsageError):
+            store.merge_rule(self.paths, "sy-1", fields(why=""), self.g, "Lee", None)
+
+    def test_correct_session_not_journaled(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", "env-id")
+        before = self.read(".claude/sayonce/local/journal.jsonl")
+        self.assertTrue(store.correct_session(self.paths, "sy-1", "hook-id", self.g))
+        self.assertFalse(store.correct_session(self.paths, "sy-1", "hook-id", self.g))
+        self.assertEqual(store.get_rule(self.paths, "sy-1")["history"][-1]["session"], "hook-id")
+        self.assertEqual(self.read(".claude/sayonce/local/journal.jsonl"), before)

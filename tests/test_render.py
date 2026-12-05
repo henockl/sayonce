@@ -82,3 +82,25 @@ class RenderTest(ProjectCase):
         self.assertEqual(render.where_rendered(self.paths, a), ".claude/rules/sayonce.md")
         self.assertEqual(render.where_rendered(self.paths, b), ".claude/rules/sayonce/src.md")
         self.assertIsNone(render.where_rendered(self.paths, c))
+
+    def test_replacement_takes_the_old_lines_place(self):
+        self.add(text="First")
+        self.add(text="Second")
+        self.add(text="Third")
+        store.add_rule(self.paths, {"text": "New second", "why": "changed"}, self.g, "Dana", None,
+                       supersedes=["sy-2"])
+        render.render_all(self.paths, self.g)
+        lines = [l for l in self.read(".claude/rules/sayonce.md").splitlines() if l.startswith("- ")]
+        self.assertEqual([l.split(".")[0] for l in lines], ["- First", "- New second", "- Third"])
+
+    def test_records_without_order_sort_by_id(self):
+        for text in ("A", "B"):
+            self.add(text=text)
+        for rid in ("sy-1", "sy-2"):
+            path = os.path.join(self.paths.rules, rid + ".json")
+            rec = json.load(open(path))
+            rec.pop("order")
+            store.write_text(self.paths, path, json.dumps(rec), self.g)
+        render.render_all(self.paths, self.g)
+        lines = [l for l in self.read(".claude/rules/sayonce.md").splitlines() if l.startswith("- ")]
+        self.assertEqual([l[:3] for l in lines], ["- A", "- B"])

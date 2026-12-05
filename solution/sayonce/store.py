@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import time
 
 from . import (END_TYPES, END_TYPES_WITHOUT_VALUE, KINDS, QUOTE_MAX, SESSION_VARS, STATUSES,
                TEXT_MAX)
@@ -98,6 +99,42 @@ def append_env_exports(env_file, exports, gate):
         f.write(text)
 
 
+def lock(paths, path, wait=1.0, stale=10.0):
+    """A small exclusive lock (a lock file made with O_EXCL). Use as `with lock(...):`."""
+    return _Lock(paths, path + ".lock", wait, stale)
+
+
+class _Lock:
+    def __init__(self, paths, path, wait, stale):
+        if not paths.allowed(path):
+            raise UsageError("sayonce does not lock outside its own files: %s" % path)
+        self.path, self.wait, self.stale = path, wait, stale
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        deadline = time.time() + self.wait
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > self.stale:
+                        os.unlink(self.path)
+                        continue
+                except OSError:
+                    continue
+                if time.time() > deadline:
+                    raise TimeoutError("lock busy: %s" % os.path.basename(self.path))
+                time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 # ---------------------------------------------------------------- helpers
 
 def now():
@@ -173,6 +210,19 @@ def load_rules(paths, include_archive=False):
             if rec:
                 rules.append(rec)
     return sorted(rules, key=lambda r: _number(r["id"]) or 0)
+
+
+def order_key(rec):
+    """Render position (approach 7.2): `order`, else the id number (records from Phase 1)."""
+    n = _number(rec.get("id")) or 0
+    return (rec.get("order") if isinstance(rec.get("order"), int) else n, n)
+
+
+def active_rule(paths, rule_id):
+    rec = get_rule(paths, rule_id)
+    if not rec or rec.get("status") not in ("active", "stale"):
+        raise UsageError("%s is not an active rule" % rule_id)
+    return rec
 
 
 def get_rule(paths, rule_id):
@@ -279,7 +329,7 @@ def _journal(paths, gate, op, rule_id, prev):
     append_line(paths, paths.journal, line, gate)
 
 
-def save_rule(paths, rec, gate, op, prev=None):
+def save_rule(paths, rec, gate, op, prev=None, journal=True):
     """Write a record where its status says it belongs, and journal the change."""
     if rec.get("status") not in STATUSES:
         raise UsageError("bad status: %r" % rec.get("status"))
@@ -289,14 +339,27 @@ def save_rule(paths, rec, gate, op, prev=None):
         other = os.path.join(folder, "%s.json" % rec["id"])
         if other != target and os.path.exists(other):
             remove(paths, other)
-    _journal(paths, gate, op, rec["id"], prev)
+    if journal:
+        _journal(paths, gate, op, rec["id"], prev)
     return target
 
 
-def add_rule(paths, fields, gate, who, session):
+def _copy(rec):
+    return json.loads(json.dumps(rec))
+
+
+def add_rule(paths, fields, gate, who, session, supersedes=(), distinct_from=()):
+    """Create a rule. With `supersedes`, the new rule replaces those rules (job 5): they are
+    archived as superseded and the new rule inherits their render position (`order`)."""
+    olds = [active_rule(paths, i) for i in supersedes]
     rec = build_rule(fields, gate, who, session)
+    if olds:
+        rec["history"][0]["supersedes"] = [o["id"] for o in olds]
+    if distinct_from:
+        rec["history"][0]["distinct_from"] = list(distinct_from)
     rule_id = claim_id(paths)
     rec = dict(id=rule_id, **rec)
+    rec["order"] = min([order_key(o)[0] for o in olds] or [_number(rule_id)])
     try:
         save_rule(paths, rec, gate, "created")
     except BaseException:
@@ -304,7 +367,61 @@ def add_rule(paths, fields, gate, who, session):
         if os.path.exists(stub) and _load(stub) is None:
             os.unlink(stub)
         raise
+    for old in olds:
+        prev = _copy(old)
+        old["status"] = "superseded"
+        entry = {"at": now(), "event": "superseded", "by": rec["history"][0]["by"],
+                 "replaced_by": rule_id}
+        if session:
+            entry["session"] = session
+        old.setdefault("history", []).append(entry)
+        save_rule(paths, old, gate, "superseded", prev)
     return rec
+
+
+SCOPE_FIELDS = ("always", "paths", "commands", "keywords")
+KEPT_UNLESS_GIVEN = ("kind", "ends", "anchors", "instead")
+
+
+def merge_rule(paths, rule_id, fields, gate, who, session):
+    """Rewrite an active rule in place with combined wording (job 5, decision Q2).
+
+    Keeps id, who, when, the original quote and order. A new `why` is required. The scope is
+    kept unless scope flags are given; other fields are replaced only when given. The history
+    entry records who merged it, when, the quote of the change and the previous wording."""
+    rec = active_rule(paths, rule_id)
+    new = build_rule(fields, gate, who, session)
+    prev = _copy(rec)
+    rec["text"], rec["why"] = new["text"], new["why"]
+    if any(fields.get(k) for k in SCOPE_FIELDS):
+        rec["scope"] = new["scope"]
+    for key in KEPT_UNLESS_GIVEN:
+        given = fields.get("ends") if key == "ends" else fields.get(key)
+        if given:
+            rec[key] = new[key]
+    entry = {"at": now(), "event": "merged", "by": new["who"]}
+    if session:
+        entry["session"] = session
+    if new.get("quote"):
+        entry["quote"] = new["quote"]
+    entry["prev"] = {"text": prev["text"], "why": prev["why"], "scope": prev.get("scope")}
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "merged", prev)
+    return rec
+
+
+def correct_session(paths, rule_id, session, gate):
+    """Layer 2 is the authority (approach 7.6, P1): set the session on the rule's latest
+    history entry. Not journaled: undo must never 'reverse' a stamp correction."""
+    rec = get_rule(paths, rule_id)
+    if not rec or not rec.get("history") or not session:
+        return False
+    last = rec["history"][-1]
+    if last.get("session") == session:
+        return False
+    last["session"] = session
+    save_rule(paths, rec, gate, "session", journal=False)
+    return True
 
 
 def end_rule(paths, rule_id, because, gate, who, session):
