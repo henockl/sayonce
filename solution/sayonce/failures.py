@@ -36,6 +36,24 @@ _RUNNERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("pnpm", "exec"
             ("deno",))
 _ALIASES = {"pip3": "pip", "uv pip": "pip"}
 
+# Task runners (Phase 8, user's rule): `npm run X`, `pnpm X`, `pnpm run X`, `yarn X`, `make X`,
+# `just X`, `rake X` and `bundle exec rake X` all run "task X". A failure and a later success pair
+# when X is the same and the runner differs. Makefiles and package.json are never read.
+_TASK_RUNNERS = ((("bundle", "exec", "rake"), "bundle exec rake"), (("npm", "run"), "npm"),
+                 (("pnpm", "run"), "pnpm"), (("yarn", "run"), "yarn"), (("pnpm",), "pnpm"),
+                 (("yarn",), "yarn"), (("make",), "make"), (("just",), "just"), (("rake",), "rake"))
+_NOT_TASKS = {"run", "exec", "dlx"}
+
+
+def task(pattern):
+    """(runner, X) when the command runs task X through a task runner, else None."""
+    words = (pattern or "").split()
+    for prefix, runner in _TASK_RUNNERS:
+        if tuple(words[:len(prefix)]) == prefix and len(words) > len(prefix):
+            name = words[len(prefix)]
+            return None if name in _NOT_TASKS else (runner, name)
+    return None
+
 
 def parse(error):
     """(exit code, first meaningful error line) from PostToolUseFailure's `error`, or None if it
@@ -171,6 +189,9 @@ def pair_kind(failure, success_parts, root):
             if (len(diff) == 1 and ("/" in diff[0][1] or "." in diff[0][1])
                     and _exists(root, diff[0][1]) and not _exists(root, diff[0][0])):
                 return "path_fix"
+        ft, st = task(f["pattern"]), task(s["pattern"])
+        if ft and st and ft[1] == st[1] and ft[0] != st[0]:
+            return "tool_swap"  # the same task through another runner: npm run e2e -> make e2e
     return None
 
 

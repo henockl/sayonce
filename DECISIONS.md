@@ -340,8 +340,15 @@ Accepted by the user after review (2026-12-05).
   Tests: `MOCK_PAYMENTS=1` keeps its value; `API_TOKEN=…` keeps the name only; a random value under
   a harmless name keeps the name only; no pair without added variables; a tracked edit cancels.
   Headless: scenario 4 passes; demo moment 4 passed twice in a row.
-- **Open: `npm run e2e` → `make e2e` isn't paired** (also before this change): `make` isn't a runner,
-  so the two commands share no task word. The demo project now offers only the variable fix.
+- **The same task name across task runners is one task (user's decision).** `npm run X`,
+  `pnpm X`, `pnpm run X`, `yarn X` (and `yarn run X`, so `run` isn't read as a task), `make X`,
+  `just X`, `rake X` and `bundle exec rake X` all run "task X". A failure and a later success pair
+  (as a tool swap) only when X is the same and the runner differs; `run`, `exec` and `dlx` are never
+  task names; Makefiles and package.json are never read; a tracked edit in between still cancels.
+  Tests: `npm run e2e` → `make e2e` and `rake test` → `bundle exec rake test` pair;
+  `npm run build` → `make test` doesn't. The Phase 6 pairing set still passes with no new false
+  pairs. Headless: scenario 4 7/7; demo moment 4 passed by both routes (`MOCK_PAYMENTS=1` twice,
+  `make e2e` once: learned with a check, and session B went straight to `make e2e`).
 
 ### Still open
 

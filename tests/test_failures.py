@@ -244,7 +244,7 @@ class NeedsEnvTest(ProjectCase):
         p = self.pair("MOCK=1 REGION=local npm run e2e", fail="MOCK=1 npm run e2e")
         self.assertEqual(p["env"], ["REGION=local"])
         self.assertIsNone(self.pair("MOCK=1 npm run lint"))  # another command
-        self.assertIsNone(self.pair("MOCK=1 make e2e"))  # another command: not a variable fix
+        self.assertEqual(self.pair("MOCK=1 make e2e")["kind"], "tool_swap")  # same task, another runner
 
     def test_a_tracked_edit_in_between_cancels(self):
         failures.record_failure(self.paths, self.g, "s", "npm run e2e", "Exit code 1\nError: x")
@@ -271,3 +271,48 @@ class NeedsEnvTest(ProjectCase):
                 reasons.append(hso["permissionDecisionReason"])
         self.assertLessEqual(len(reasons), 1)
         self.assertTrue(all(r.startswith("sayonce: before") for r in reasons), reasons)
+
+
+class TaskRunnerTest(ProjectCase):
+    """Phase 8: the same task name across task runners is one task (user's rule)."""
+
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.write("src/app.js", "x\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-qm", "i"], cwd=self.root, check=True)
+        self.paths, self.g = store.Paths(self.root), Gate(self.root)
+        state.ensure(self.paths, self.g)
+
+    def pair(self, fail, ok):
+        failures.record_failure(self.paths, self.g, "s", fail, "Exit code 1\nError: it failed")
+        got = failures.take_pair(self.paths, self.g, "s", ok)
+        state.update_session(self.paths, "s", self.g, lambda d: d.update(failures=[]))
+        return got["kind"] if got else None
+
+    def test_pairs(self):
+        self.assertEqual(self.pair("npm run e2e", "make e2e"), "tool_swap")
+        self.assertEqual(self.pair("rake test", "bundle exec rake test"), "tool_swap")
+        for fail, ok in (("make lint", "just lint"), ("yarn build", "pnpm run build"), ("just db", "npm run db"),
+                         ("pnpm e2e", "rake e2e")):
+            self.assertEqual(self.pair(fail, ok), "tool_swap", (fail, ok))
+
+    def test_does_not_pair(self):
+        self.assertIsNone(self.pair("npm run build", "make test"))
+        self.assertIsNone(self.pair("pnpm e2e", "pnpm run e2e"))  # the same runner, written differently
+        self.assertIsNone(self.pair("yarn run e2e", "yarn e2e"))
+        self.assertIsNone(self.pair("pnpm exec e2e", "make exec"))  # `exec` isn't a task name
+        self.assertIsNone(self.pair("make e2e", "make e2e"))
+
+    def test_a_tracked_edit_in_between_cancels(self):
+        failures.record_failure(self.paths, self.g, "s", "npm run e2e", "Exit code 1\nError: it failed")
+        failures.note_edit(self.paths, self.g, "s", "src/app.js")
+        self.assertIsNone(failures.take_pair(self.paths, self.g, "s", "make e2e"))
+
+    def test_proposal_checks_the_failing_runner_only(self):
+        from sayonce import match
+        failures.record_failure(self.paths, self.g, "s", "npm run e2e", "Exit code 1\nError: it failed")
+        line = failures.proposal(failures.take_pair(self.paths, self.g, "s", "make e2e"), [])
+        self.assertIn('--check-command "npm run e2e" --instead "run make e2e"', line)
+        self.assertFalse(match.command_match("npm run e2e", "make e2e"))
