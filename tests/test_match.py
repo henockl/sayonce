@@ -119,3 +119,10 @@ class GlobAndCommandTest(unittest.TestCase):
         self.assertEqual([(r["id"], part) for r, part in found],
                          [("sy-2", "npm test"), ("sy-5", "git push origin main")])
         self.assertEqual(match.rules_for_command(rules, "ls -la"), [])
+
+
+class WordPrefixTest(unittest.TestCase):
+    def test_plain_form_is_a_word_prefix(self):
+        self.assertTrue(match.command_match("npm test", "npm test"))
+        self.assertTrue(match.command_match("npm test", "npm test -- --watch"))
+        self.assertFalse(match.command_match("npm test", "npm testing"))

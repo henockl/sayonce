@@ -108,3 +108,18 @@ class SecretsEndToEndTest(ProjectCase):
                                                   "tool_input": {"command": command}})
                 outs.append(out.stdout)
         self.assert_no_trace([fragment], "\n".join(outs))
+
+    def test_phase_6_failures(self):
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        self.git_init()
+        outs = []
+        for command, error in (("npm test --token %s" % canary_text, "Exit code 1\nerror: bad token %s" % canary_text),
+                               ("deploy %s" % canary_text, "Exit code 1\n%s" % canary_text)):
+            out, _ = self.hook("PostToolUseFailure", {"session_id": "s-1", "tool_name": "Bash",
+                                                      "tool_input": {"command": command}, "error": error})
+            outs.append(out.stdout)
+        for command in ("pnpm test --token %s" % canary_text, "npx deploy %s" % canary_text):
+            out, _ = self.hook("PostToolUse", {"session_id": "s-1", "tool_name": "Bash",
+                                               "tool_input": {"command": command}, "tool_response": {"stdout": ""}})
+            outs.append(out.stdout)
+        self.assert_no_trace([fragment], "\n".join(outs))

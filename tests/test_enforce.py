@@ -102,6 +102,14 @@ class LadderTest(LadderCase):
         self.assertIn("paused only", self.reason(paused))
         self.assertIn("blocked by a project rule", self.reason(self.bash("npm test", sid="s-2")))
 
+    def test_command_never_quoted(self):
+        self.rule()
+        for command in ("npm test --flag-xyz", "npm test --flag-xyz", "npm test --flag-xyz"):
+            data = self.bash(command)
+            text = json.dumps(data)
+            self.assertNotIn("flag-xyz", text)
+        self.assertEqual(self.decision(data), "deny")
+
     def test_chains_cannot_dodge(self):
         self.rule()
         self.bash("npm test")
@@ -193,7 +201,7 @@ class OrderAndSizeTest(LadderCase):
 
     def test_block_and_pause_in_one_output(self):
         self.rule("--block")
-        self.remember("Push only after review", "main is protected", "--command", "git push*", "--distinct")
+        self.remember("Push only after review", "main is protected", "--command", "git push", "--distinct")
         data = self.bash("npm test && git push origin main")
         reason = self.reason(data)
         self.assertIn("blocked by a project rule (sy-1)", reason)
@@ -204,7 +212,7 @@ class OrderAndSizeTest(LadderCase):
     def test_size_limit_with_many_blocks(self):
         for i in range(12):
             self.remember("Never run tool%d %s" % (i, "z" * 150), "reason %d %s" % (i, "y" * 100),
-                          "--check-command", "tool%d*" % i, "--block", "--distinct")
+                          "--check-command", "tool%d" % i, "--block", "--distinct")
         data = self.bash(" && ".join("tool%d" % i for i in range(12)))
         self.assertEqual(self.decision(data), "deny")
         self.assertLessEqual(len(self.reason(data)), MAX_INJECT_CHARS)

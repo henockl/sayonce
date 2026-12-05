@@ -16,6 +16,9 @@
     ],
     "PostToolUse": [
       {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/sayonce", "hook", "PostToolUse"], "timeout": 10}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/sayonce", "hook", "PostToolUseFailure"], "timeout": 10}]}
     ]
   }
 }

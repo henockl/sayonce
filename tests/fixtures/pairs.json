@@ -1,0 +1,21 @@
+{
+  "_doc": "U10 pairing set. Each case: a failing command and its error, edits in between (tracked / untracked), the next successful commands, and the expected pair kind (null: no pair). 'exists' lists files created in the project first.",
+  "cases": [
+    {"name": "npm -> pnpm", "fail": "npm test", "error": "Exit code 1\n> t@1.0.0 test\n> jest\nsh: jest: command not found", "ok": ["pnpm test"], "expect": "tool_swap"},
+    {"name": "npm -> pnpm run, chained cd", "fail": "cd app && npm test -- --watch", "error": "Exit code 1\nERR_PNPM_ONLY: use pnpm", "ok": ["cd app && pnpm run test"], "expect": "tool_swap"},
+    {"name": "python -> uv run", "fail": "python app.py", "error": "Exit code 1\nTraceback (most recent call last):\n  File \"app.py\", line 1\nModuleNotFoundError: No module named 'requests'", "ok": ["uv run app.py"], "expect": "tool_swap"},
+    {"name": "pytest -> python -m pytest", "fail": "pytest tests", "error": "Exit code 127\nzsh: command not found: pytest", "ok": ["python3 -m pytest tests"], "expect": "tool_swap"},
+    {"name": "wrong path -> right path", "exists": ["tests/api/test_x.py"], "fail": "pytest test/api", "error": "Exit code 4\nERROR: file or directory not found: test/api", "ok": ["pytest tests/api"], "expect": "path_fix"},
+    {"name": "missing env setup", "fail": "npm run dev", "error": "Exit code 1\nError: DATABASE_URL is missing", "ok": ["source .env.example && npm run dev"], "expect": "setup_first"},
+    {"name": "untracked .env created, then the same command", "fail": "npm run dev", "error": "Exit code 1\nError: DATABASE_URL is missing", "edits": [[".env", false]], "ok": ["npm run dev"], "expect": "needs_file", "files": [".env"]},
+    {"name": "env file then setup chain", "fail": "npm run dev", "error": "Exit code 1\nError: DATABASE_URL is missing", "edits": [[".env", false]], "ok": ["set -a && npm run dev"], "expect": "setup_first", "files": [".env"]},
+    {"name": "unrelated next command", "fail": "npm test", "error": "Exit code 1\nFAIL src/a.test.js", "ok": ["ls -la", "cat package.json", "git status"], "expect": null},
+    {"name": "inspecting the file", "fail": "python app.py", "error": "Exit code 1\nNameError: name 'x' is not defined", "ok": ["cat app.py"], "expect": null},
+    {"name": "ordinary failing test fixed by an edit", "fail": "pytest tests/test_a.py", "error": "Exit code 1\nFAILED tests/test_a.py::test_add - assert 3 == 4", "edits": [["src/a.py", true]], "ok": ["pytest tests/test_a.py"], "expect": null},
+    {"name": "edit to tracked file, then a tool swap", "fail": "python -m pytest tests", "error": "Exit code 1\nFAILED tests/test_a.py::test_add", "edits": [["src/a.py", true]], "ok": ["uv run pytest tests"], "expect": null},
+    {"name": "same command passes twice (flaky)", "fail": "npm test", "error": "Exit code 1\nTimeout", "ok": ["npm test"], "expect": null},
+    {"name": "same command with a flag", "fail": "npm test", "error": "Exit code 1\nFAIL", "ok": ["npm test -- --runInBand"], "expect": null},
+    {"name": "npm test then npm run test", "fail": "npm test", "error": "Exit code 1\nFAIL", "ok": ["npm run test"], "expect": null},
+    {"name": "fix outside the window", "fail": "npm test", "error": "Exit code 1\nsh: jest: not found", "ok": ["ls", "git status", "cat x", "pnpm test"], "expect": null}
+  ]
+}

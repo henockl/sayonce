@@ -211,3 +211,16 @@ class CheckFlagsCliTest(ProjectCase):
     def test_block_is_a_plain_call(self):
         out, data = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sayonce block sy-1"}})
         self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")
+
+
+class GluedStarTest(ProjectCase):
+    def test_glued_star_refused_with_hint(self):
+        for flag in ("--check-command", "--command"):
+            out = self.cli("remember", "--text", "a", "--why", "b", flag, "npm test*")
+            self.assertEqual(out.returncode, 2, flag)
+            self.assertIn("Use the plain form 'npm test'", out.stderr)
+            self.assertIn("'npm test *'", out.stderr)
+        self.assertEqual(self.cli("block", "sy-9", "--check-command", "git push*").returncode, 2)
+        for ok in ("npm test", "npm *", "rm src/*", "npm test *"):
+            out = self.cli("remember", "--text", "Rule %s" % ok, "--why", "b", "--check-command", ok, "--distinct")
+            self.assertEqual(out.returncode, 0, (ok, out.stderr))

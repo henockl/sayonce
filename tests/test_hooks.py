@@ -194,7 +194,7 @@ class ScopedDeliveryTest(ProjectCase):
         os.makedirs(os.path.join(self.root, "src", "api"))
         self.remember("Every handler validates its input with zod", "the API is public", "--path", "src/api")
         self.remember("Run the tests with make check, not npm test", "make sets up the env", "--command", "npm test")
-        self.remember("Never push to main", "main is protected", "--command", "git push*")
+        self.remember("Never push to main", "main is protected", "--command", "git push")
         self.remember("Write commit messages in English", "the team is international")
 
     def edit(self, rel, tool="Write", sid="s-1", key="file_path"):
@@ -239,8 +239,9 @@ class ScopedDeliveryTest(ProjectCase):
     def test_chained_command_one_pause(self):
         reason = self.reason(self.bash("cd app && npm test && git push origin main"))
         self.assertIn("before this command", reason)
-        self.assertIn("for `npm test`", reason)
-        self.assertIn("for `git push origin main`", reason)
+        self.assertIn("(sy-2)", reason)
+        self.assertIn("(sy-3)", reason)
+        self.assertNotIn("origin main", reason)  # the command is never quoted back
         self.assertIsNone(self.bash("cd app && npm test && git push origin main"))
         self.assertIsNone(self.bash("npm test"))
 
@@ -373,3 +374,64 @@ class EndAndStaleAtStartTest(ProjectCase):
             p.communicate(json.dumps({"session_id": "c-%d" % i, "source": "startup"}))
         history = json.loads(self.read(".claude/sayonce/archive/sy-1.json"))["history"]
         self.assertEqual([h["event"] for h in history].count("ended"), 1)
+
+
+class FailureHooksTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.write("src/a.py", "x = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.root)
+        subprocess.run(["git", "commit", "-q", "-m", "i"], cwd=self.root)
+
+    def fail(self, command, error, sid="s-1"):
+        return self.hook("PostToolUseFailure", {"session_id": sid, "tool_name": "Bash",
+                                                "tool_input": {"command": command}, "error": error})[1]
+
+    def ok(self, command, sid="s-1"):
+        data = self.hook("PostToolUse", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": command},
+                                         "tool_response": {"stdout": "fine", "stderr": "", "interrupted": False}})[1]
+        return ((data or {}).get("hookSpecificOutput") or {}).get("additionalContext")
+
+    def edit(self, rel, sid="s-1"):
+        return self.hook("PreToolUse", {"session_id": sid, "tool_name": "Write",
+                                        "tool_input": {"file_path": os.path.join(self.root, rel)}})[1]
+
+    def test_pair_proposed_once(self):
+        self.assertIsNone(self.fail("npm test", "Exit code 1\nsh: jest: command not found"))
+        line = self.ok("pnpm test")
+        self.assertIn("`npm test` failed (sh: jest: command not found) and `pnpm test` worked", line)
+        self.assertIsNone(self.ok("pnpm test"))
+
+    def test_ignored_failures(self):
+        self.fail("sayonce list", "Exit code 2\nusage")
+        self.fail("npm test", "sayonce: this command was not run: it is blocked by project rules.")
+        self.assertIsNone(self.ok("pnpm test"))
+
+    def test_tracked_edit_cancels_untracked_is_named(self):
+        self.fail("pytest tests", "Exit code 1\nFAILED tests/test_a.py")
+        self.edit("src/a.py")
+        self.assertIsNone(self.ok("uv run pytest tests"))
+        self.fail("npm run dev", "Exit code 1\nError: DATABASE_URL is missing")
+        self.edit(".env")
+        line = self.ok("npm run dev")
+        self.assertIn("`.env`", line)
+        self.assertIn("never copy its contents", line)
+
+    def test_other_session_and_existing_lesson(self):
+        self.fail("npm test", "Exit code 1\njest: not found", sid="a")
+        self.assertIsNone(self.ok("pnpm test", sid="b"))
+        self.remember("Use pnpm test, not npm test", "npm test fails here", "--kind", "learned",
+                      "--command", "npm test", "--check-command", "npm test")
+        self.assertIsNone(self.ok("pnpm test", sid="a"))
+
+    def test_proposed_command_runs(self):
+        self.fail("npm test", "Exit code 1\nsh: jest: command not found")
+        line = self.ok("pnpm test")
+        command = line.split("`sayonce remember", 1)[1].rsplit("`", 1)[0]
+        import shlex
+        out = self.cli("remember", *shlex.split(command))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rec = json.loads(self.cli("show", "sy-1", "--json").stdout)
+        self.assertEqual((rec["kind"], rec["scope"]["commands"], rec["check"]["pattern"]),
+                         ("learned", ["npm test"], "npm test"))

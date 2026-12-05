@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import EDIT_TOOLS, MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
-from . import conditions, cues, enforce, match, project, render, state, store
+from . import conditions, cues, enforce, failures, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 
@@ -207,7 +207,8 @@ def _pause_lines(items, room):
     """Pause lines [(rule, where)] that fit, and the ids they show (job 3)."""
     lines, ids, size = [], [], 0
     for r, where in items:
-        line = "- for %s: %s (%s)" % (where, render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
+        line = "- %s%s (%s)" % ("for %s: " % where if where else "",
+                                render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
         if lines and size + len(line) + 1 > room:
             break
         lines.append(line[:room])
@@ -276,7 +277,7 @@ def pre_tool_use(data, ctx):
         if not isinstance(command, str):
             return None
         found = match.rules_for_command(store.load_rules(ctx.paths), command) if sid else []
-        return guard_tool_call(ctx, data, [(r, "`%s`" % part) for r, part in found], "command",
+        return guard_tool_call(ctx, data, [(r, None) for r, _ in found], "command",
                                "retry it, or run what the rules say instead.")
     if data.get("tool_name") not in EDIT_TOOLS:
         return None
@@ -293,7 +294,10 @@ def pre_tool_use(data, ctx):
     if not rel_path:
         return None
     found = match.rules_for_path(store.load_rules(ctx.paths), rel_path) if sid else []
-    return guard_tool_call(ctx, data, [(r, rel_path) for r in found], "edit", "retry it.")
+    out = guard_tool_call(ctx, data, [(r, rel_path) for r in found], "edit", "retry it.")
+    if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+        failures.note_edit(ctx.paths, ctx.gate, sid, rel_path)  # job 4: did the code change?
+    return out
 
 
 # ---------------------------------------------------------------- InstructionsLoaded
@@ -374,17 +378,37 @@ def post_tool_use(data, ctx):
         return None
     sid = data.get("session_id")
     ids = confirmed_ids(ctx.paths, data.get("tool_response"))
-    if not ids or not sid:
+    if ids and sid:
+        state.add_recorded(ctx.paths, sid, ctx.gate, ids)
+        for rule_id in ids:
+            store.correct_session(ctx.paths, rule_id, sid, ctx.gate)  # layer 2 is the authority (P1)
+    command = (data.get("tool_input") or {}).get("command")
+    if not sid or not isinstance(command, str) or is_plain_cli_call(command, cli_path(ctx.env)):
         return None
-    state.add_recorded(ctx.paths, sid, ctx.gate, ids)
-    for rule_id in ids:
-        store.correct_session(ctx.paths, rule_id, sid, ctx.gate)  # layer 2 is the authority (P1)
+    pair = failures.take_pair(ctx.paths, ctx.gate, sid, command)
+    line = failures.proposal(pair, store.load_rules(ctx.paths)) if pair else None
+    if not line:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                   "additionalContext": ctx.gate.scrub(line)[0][:MAX_INJECT_CHARS]}}
+
+
+def post_tool_use_failure(data, ctx):
+    """Job 4: keep a redacted unpaired failure (U9: Bash failures arrive here only)."""
+    if data.get("tool_name") != "Bash":
+        return None
+    sid = data.get("session_id")
+    command = (data.get("tool_input") or {}).get("command")
+    if not sid or not isinstance(command, str) or is_plain_cli_call(command, cli_path(ctx.env)):
+        return None
+    state.ensure(ctx.paths, ctx.gate)
+    failures.record_failure(ctx.paths, ctx.gate, sid, command, data.get("error"))
     return None
 
 
 HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use,
             "UserPromptSubmit": user_prompt_submit, "PostToolUse": post_tool_use,
-            "InstructionsLoaded": instructions_loaded}
+            "InstructionsLoaded": instructions_loaded, "PostToolUseFailure": post_tool_use_failure}
 
 
 def run(event, stdin=None, stdout=None, env=None):
@@ -394,8 +418,6 @@ def run(event, stdin=None, stdout=None, env=None):
     ctx = None
     try:
         raw = stdin.read()
-        if event == "PostToolUse" and "sayonce: " not in raw:
-            return 0  # fast path: no write marker, nothing to do
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
             data = {}

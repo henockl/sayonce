@@ -71,6 +71,14 @@ show them the rules and ask which they want.
 When the user asks to block a rule that is already kept: `sayonce block ID` (escalates its
 check), or `sayonce block ID --check-command PAT` if it has none.
 
-## 5. Tell the user
+## 5. When sayonce proposes a lesson
+
+After a command fails and a different one works, sayonce may say so and give a ready
+`sayonce remember --kind learned ...` command. Run it as given (adjust the wording if needed)
+(keep its `--check-command`: a check matches only commands that start with its pattern) unless it was clearly a one-off, then tell the user in one line, e.g. "Learned sy-7: use pnpm
+test, not npm test (npm test fails here)." They can end it with `sayonce end sy-7`. If it names a
+file such as `.env`, the lesson may mention the file by name; never copy its contents.
+
+## 6. Tell the user
 
 One line: what was recorded and where, e.g. "Recorded sy-4: use pnpm, not npm (everywhere)."

@@ -145,9 +145,72 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
   reason and context go through the secret gate like everything else (a test caught a token
   echoed back). Check patterns are best written as a word prefix (`npm test`, which also matches
   `npm test -- --watch`); `npm test*` also matches `npm testing`. The skill says so.
+- **Follow-up (user review).** Deny reasons, reminders, override notes and Bash pauses no longer
+  quote the command: they name the rule, why it exists and the alternative (edits still name the
+  file). `--command` and `--check-command` refuse a `*` glued to a word (`npm test*`) with a hint
+  to use the plain form (`npm test`, which matches `npm test -- --watch` but not `npm testing`) or
+  `npm test *`. The README (Phase 8) gets a line explaining the "hook error" label.
 - **Scenario 6 note.** With the rule always on, Claude followed it without trying `npm test`
   (nothing counted); a prompt asking for `npm test` explicitly produced the deny, and Claude
   ran `make check` without asking (U26 holds again).
+
+### Phase 6 decisions (2026-12-05)
+
+- **Claude records lessons.** On a proposed pair, Claude records the learned rule without asking
+  (unless it looks like a one-off), tells the user in one line, and the user can end it with one
+  command. Alternative rejected: asking every time, which interrupts work for something undoable.
+- **Learned rules carry a check** on the failing command, so a repeat after the lesson was shown
+  counts toward a block (job 6), with the user's override available.
+- **Edits between failure and success.** An edit to a git-tracked file cancels the pair (the
+  success may come from a code fix). Creating or editing an untracked or ignored file (such as
+  `.env`) doesn't; its name is given in the proposal so the lesson can include it. Name only:
+  sayonce never reads or quotes its contents. Outside git, every edit cancels the pair.
+- **M1 at the end of Phase 6**: the full 8.2 run, then a suggested commit and an `m1` tag.
+  Phase 7's exit run is the pre-hand-in run.
+
+### Phase 6: found while building
+
+- **`needs_file` pairs.** Per the Q3 answer, the same command passing after an untracked or
+  ignored file (such as `.env`) was created is a lesson ("`npm run dev` needs `.env` to exist
+  first"); the file is named, never read.
+- **`same_target` dropped** (as the plan allowed): `cat app.py` after a failed `python app.py`
+  would be a false pair. `node`, `bun`, `deno` and `python` count as runners instead, so
+  `node build.js` → `bun build.js` is still a tool swap.
+- **Same command, other spelling.** `npm test` → `npm run test` and `python3` → `python` are
+  the same way of running it, never a tool swap.
+- **Unpaired failures live in the session file** (`local/sessions/<sid>.json`, key `failures`)
+  instead of a new `local/failures/` folder: same lock and 7-day pruning, nothing new to prune.
+- **Absolute paths in error lines** are shortened (project root → `.`, home → `~`) before they
+  are kept, because the error line can end up in a committed rule's `why`.
+- **The PostToolUse fast path is gone** (it skipped hooks without a write marker, which would
+  also skip pairing); the handler returns early when the session has no failures (~44 ms).
+- **Open: a pipe hides a failure.** Claude often runs `cmd 2>&1 | tail -30`. The exit status is
+  `tail`'s, so Claude Code fires `PostToolUse`, not `PostToolUseFailure`, and nothing is learned
+  (seen in 2 of 4 scenario-4 sessions). Learning from it would mean reading failure signatures
+  in successful output, which reverses P3. Left for the user to decide.
+- **Learned scopes are exact skeletons.** A lesson on `python -m pytest` doesn't cover `pytest`
+  or `python3 -m pytest`; a new failure of those would be proposed separately.
+
+- **The proposal explains the check's reach.** In one M1 run Claude dropped `--check-command`,
+  worried that a block on `python -m pytest` would also catch `uv run python -m pytest`. It
+  wouldn't (a check matches only parts that start with its pattern), so the proposal now says so
+  when the working command contains the failing one, and the skill says to keep the check.
+- **M1 (2026-12-05): 39/39 checks, scenarios 1–6 in one run** (scenarios 2 and 5: rule and
+  ledger halves; the CLAUDE.md halves are 7b). In scenario 4 Claude often goes straight to
+  `uv run pytest` after reading `pyproject.toml`; the driver tries "Run the tests." three times,
+  then a user asking for `python -m pytest`. In the final run the fourth prompt produced the
+  failure; in the run before, the first one did.
+
+### Phase 7 decisions (2026-12-05)
+
+- **Piped failures: a narrow exception to P3, not a reversal.** Only for successful commands that
+  contain a pipe; only a short fixed list of strong signatures at the start of a line
+  (`command not found`, `No such file or directory`, `npm ERR!`, `ERR_PNPM`, `Traceback`,
+  `ModuleNotFoundError`, `Cannot find module`). A hit is an inferred failure, redacted and reduced
+  like any other, and becomes a lesson only through the existing pairing with a later success.
+  No command rewriting (no `pipefail`) and no telling Claude to stop piping. Tests: the two
+  missed trial cases as positives; "0 errors" output, a grep for "error", and a log tail as
+  negatives. Built in Phase 7a.
 
 ### Still open
 

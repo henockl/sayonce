@@ -358,7 +358,7 @@ def build_rule(fields, gate, who, session):
     if kind not in KINDS:
         raise UsageError("--kind must be one of: %s" % ", ".join(KINDS))
     paths_ = [p.strip() for p in fields.get("paths") or [] if p.strip()]
-    commands = [c.strip() for c in fields.get("commands") or [] if c.strip()]
+    commands = [command_pattern(c.strip(), "--command") for c in fields.get("commands") or [] if c.strip()]
     keywords = [k.strip() for k in fields.get("keywords") or [] if k.strip()]
     if fields.get("always") and (paths_ or commands or keywords):
         raise UsageError("--always can't be combined with --path, --command or --keyword")
@@ -557,6 +557,21 @@ def restore(paths, rule_id, gate):
     return rec
 
 
+_GLUED_STAR = re.compile(r"\w\*")
+
+
+def command_pattern(pattern, flag):
+    """Refuse `npm test*`: a `*` glued to a word also matches `npm testing`."""
+    m = _GLUED_STAR.search(pattern)
+    if m:
+        plain = pattern[:m.start() + 1].strip()
+        raise UsageError(
+            "%s %r: a '*' right after a word also matches longer words (\"%s*\" matches \"%sing\"). "
+            "Use the plain form %r, which matches %r and %r, or %r for anything after it"
+            % (flag, pattern, plain, plain, plain, plain, plain + " --watch", plain + " *"))
+    return pattern
+
+
 def check_from(root, command=None, path=None, block=False):
     """A rule's check (approach 7.2): a command pattern or a path glob; None if neither."""
     if command and path:
@@ -567,6 +582,7 @@ def check_from(root, command=None, path=None, block=False):
             pattern = pattern[5:-1].strip()
         if not pattern:
             raise UsageError("--check-command needs a pattern")
+        command_pattern(pattern, "--check-command")
         return {"kind": "command", "pattern": pattern, "escalated": bool(block)}
     if path:
         forms = normalise_paths(root, [path])

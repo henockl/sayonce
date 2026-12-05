@@ -36,7 +36,7 @@ def matches(rules, tool_name, tool_input, root):
                 continue
             part = next((p for p in parts if match.command_match(r["check"]["pattern"], p)), None)
             if part is not None:
-                found.append((r, "`%s`" % part))
+                found.append((r, None))  # the command itself is never quoted back
     elif tool_name in EDIT_TOOLS:
         target = (tool_input or {}).get("file_path") or (tool_input or {}).get("notebook_path")
         rel_path = project.rel(target, root) if target else None
@@ -99,20 +99,25 @@ def judge(paths, gate, sid, tool_name, tool_input, who=None):
     return out
 
 
+def _for(where):
+    """Edits name the file; commands are never quoted back (they may hold anything)."""
+    return " for %s" % where if where else ""
+
+
 def deny_line(rec, where, count):
     times = "once" if count == 1 else "%d times" % count
-    return ("- blocked by a project rule (%s) for %s: %s It has been broken %s. If the rule no "
+    return ("- blocked by a project rule (%s)%s: %s It has been broken %s. If the rule no "
             "longer applies, ask the user, then `sayonce end %s --because \"...\"`."
-            % (rec["id"], where, _body(rec), times, rec["id"]))
+            % (rec["id"], _for(where), _body(rec), times, rec["id"]))
 
 
 def remind_line(rec, where, count):
     left = BREACH_THRESHOLD - count
     later = "next time" if left <= 1 else "after %d more times" % left
-    return ("sayonce: this goes against a project rule (%s) for %s: %s It was not blocked this "
-            "time; %s it will be. %s" % (rec["id"], where, _body(rec), later, OVERRIDE_NOTE))
+    return ("sayonce: this goes against a project rule (%s)%s: %s It was not blocked this "
+            "time; %s it will be. %s" % (rec["id"], _for(where), _body(rec), later, OVERRIDE_NOTE))
 
 
 def override_line(rec, where):
     return ("sayonce: allowed by the user's override for this turn, though it goes against a "
-            "project rule (%s) for %s: %s" % (rec["id"], where, _body(rec)))
+            "project rule (%s)%s: %s" % (rec["id"], _for(where), _body(rec)))

@@ -1,0 +1,266 @@
+"""Job 4: learn from what went wrong (approach job 4; U9, U10).
+
+A failed Bash command is kept, redacted, as an unpaired failure of its session: the exit code,
+the command's skeleton (program and bare words; values, quoted strings and flag values dropped)
+and the first meaningful error line. Never the full command or output. A later successful
+command of the same session that shares the failure's goal is a pair, proposed to Claude as a
+fact; Claude records the lesson (`--kind learned`).
+"""
+
+import os
+import re
+import shlex
+import time
+
+from . import match, project, state, store
+
+WINDOW_SUCCESSES = 3       # a failure pairs only with one of the next 3 successes...
+WINDOW_SECONDS = 600       # ...within 10 minutes
+MAX_UNPAIRED = 5
+ERROR_LINE_MAX = 160
+MAX_WORDS = 5              # program and bare words kept in a skeleton; later words are values
+
+_EXIT = re.compile(r"\AExit code (\d+)\b")
+_SKIP = re.compile(r"^\s*(?:>\s|npm (?:ERR|error) (?:code|errno|path|syscall|A complete log)\b|"
+                   r"Traceback \(most recent call last\):|ELIFECYCLE|\s*at\s)")
+_ERRORISH = re.compile(r"error|not found|no such file|cannot find|modulenotfound|enoent|missing|"
+                       r"unknown|denied|failed|refused|invalid", re.I)
+_BARE = re.compile(r"\A[\w][\w./:@+-]*\Z")
+
+# Prefixes that only choose how something runs: swapping them is a tool swap (approach 4b).
+_RUNNERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("pnpm", "exec"), ("yarn", "exec"),
+            ("bun", "x"), ("npx",), ("bunx",), ("pnpx",), ("npm", "run"), ("pnpm", "run"),
+            ("yarn", "run"), ("bun", "run"), ("npm",), ("pnpm",), ("yarn",), ("bun",),
+            ("python3", "-m"), ("python", "-m"), ("python3",), ("python",), ("node",), ("deno", "run"),
+            ("deno",))
+_ALIASES = {"pip3": "pip", "uv pip": "pip"}
+
+
+def parse(error):
+    """(exit code, first meaningful error line) from PostToolUseFailure's `error`, or None if it
+    isn't a command's own failure (a hook denial, an interruption)."""
+    if not isinstance(error, str):
+        return None
+    m = _EXIT.match(error)
+    if not m:
+        return None
+    lines = [l.strip() for l in error.splitlines()[1:] if l.strip()]
+    useful = [l for l in lines if not _SKIP.match(l)]
+    pick = next((l for l in useful if _ERRORISH.search(l)), None) or (useful or lines or [""])[0]
+    if len(pick) > ERROR_LINE_MAX:
+        pick = pick[:ERROR_LINE_MAX - 1].rstrip() + "…"
+    return int(m.group(1)), pick
+
+
+def shorten_paths(text, root):
+    """The project root becomes `.` and the home folder `~`: an error line may end up in a
+    committed rule, and absolute paths name the person's account."""
+    root = os.path.realpath(root)
+    home = os.path.expanduser("~")
+    for full, short in ((root + os.sep, "./"), (root, "."), (os.path.realpath(home) + os.sep, "~/"),
+                        (home + os.sep, "~/")):
+        text = text.replace(full, short)
+    return text
+
+
+def _words(part):
+    try:
+        return shlex.split(part)
+    except ValueError:
+        return part.split()
+
+
+def shape(part):
+    """One simple command -> {runner, core, flags, pattern}.
+
+    `pattern` is the program and the bare words before the first flag (a word prefix, as Phase 5
+    requires); `core` is that without runner prefixes, so `npm test`, `pnpm test` and
+    `pnpm run test` share the core ['test']."""
+    words = _words(part)
+    bare = []
+    for w in words:
+        if w == "-m" and bare and bare[-1] in ("python", "python3"):
+            bare.append(w)
+            continue
+        if w.startswith("-") or not _BARE.match(w) or len(bare) >= MAX_WORDS:
+            break
+        bare.append(w)
+    flags = sorted({w.split("=", 1)[0] for w in words if w.startswith("--") and len(w) > 2})
+    pattern = " ".join(bare)
+    rest = list(bare)
+    if len(rest) >= 2 and " ".join(rest[:2]) in _ALIASES:
+        rest = [_ALIASES[" ".join(rest[:2])]] + rest[2:]
+    elif rest and rest[0] in _ALIASES:
+        rest = [_ALIASES[rest[0]]] + rest[1:]
+    runner = []
+    changed = True
+    while changed and rest:
+        changed = False
+        for prefix in _RUNNERS:
+            if tuple(rest[:len(prefix)]) == prefix and len(rest) > len(prefix):
+                runner.extend(prefix)
+                rest = rest[len(prefix):]
+                changed = True
+                break
+    return {"runner": " ".join(runner), "core": rest, "flags": flags, "pattern": pattern}
+
+
+def skeleton(command):
+    """[shape(part)] for every part of a (possibly chained) command."""
+    return [shape(p) for p in match.split_command(command or "") if p]
+
+
+def _exists(root, word):
+    if not word or word.startswith("/") or ".." in word.split("/"):
+        return False
+    return os.path.exists(os.path.join(root, word))
+
+
+def _same_runner(a, b):
+    """`pnpm run` is `pnpm`, `python3` is `python`: the same way of running it."""
+    def canon(r):
+        r = r.replace("python3", "python")
+        for pm in ("npm", "pnpm", "yarn", "bun", "deno"):
+            if r == pm + " run":
+                return pm
+        return r
+    return canon(a) == canon(b)
+
+
+def pair_kind(failure, success_parts, root):
+    """How a success answers a failure: tool_swap, path_fix, setup_first, or None."""
+    f = failure["shape"]
+    if not f["core"] and not f["runner"]:
+        return None
+    for i, s in enumerate(success_parts):
+        if s["pattern"] == f["pattern"]:
+            if i > 0:
+                return "setup_first"
+            if failure.get("files"):
+                return "needs_file"  # same command, after an untracked file appeared (Q3)
+            return None  # the same command again: the code or the world changed, not the command
+        if s["core"] and s["core"] == f["core"]:
+            if _same_runner(s["runner"], f["runner"]):
+                if i > 0:
+                    return "setup_first"
+                return "needs_file" if failure.get("files") else None  # the same command, written differently
+            return "tool_swap"
+        if (_same_runner(s["runner"], f["runner"]) and len(s["core"]) == len(f["core"]) and s["core"]
+                and s["core"][0] == f["core"][0]):
+            diff = [(a, b) for a, b in zip(f["core"], s["core"]) if a != b]
+            if (len(diff) == 1 and ("/" in diff[0][1] or "." in diff[0][1])
+                    and _exists(root, diff[0][1]) and not _exists(root, diff[0][0])):
+                return "path_fix"
+    return None
+
+
+# ---------------------------------------------------------------- session state
+
+def record_failure(paths, gate, sid, command, error):
+    """Keep a redacted unpaired failure for this session. Returns it, or None if skipped."""
+    parsed = parse(error)
+    parts = skeleton(command)
+    if not parsed or not parts or not sid:
+        return None
+    code, line = parsed
+    line = shorten_paths(line, paths.root)
+    shape_ = parts[-1]  # in a chain, the last part is the one whose failure ended it
+    if not shape_["pattern"]:
+        return None
+    clean = {"runner": gate.clean(shape_["runner"]), "core": [gate.clean(w) for w in shape_["core"]],
+             "flags": [gate.clean(w) for w in shape_["flags"]], "pattern": gate.clean(shape_["pattern"])}
+    entry = {"at": time.time(), "exit": code, "shape": clean, "pattern": clean["pattern"],
+             "error_line": gate.clean(line), "seen": 0, "code_changed": False, "files": []}
+
+    def change(data):
+        items = [f for f in data.get("failures") or [] if f.get("pattern") != entry["pattern"]]
+        items.append(entry)
+        data["failures"] = items[-MAX_UNPAIRED:]
+    state.update_session(paths, sid, gate, change)
+    return entry
+
+
+def note_edit(paths, gate, sid, rel_path):
+    """An edit before a success: a git-tracked file cancels pairing (the code was fixed); an
+    untracked or ignored file is remembered by name only, to be named in the proposal."""
+    if not sid or not rel_path or not state.load_session(paths, sid).get("failures"):
+        return
+    tracked = project.git_status(["ls-files", "--error-unmatch", "--", rel_path], paths.root)
+    name = gate.clean(rel_path)
+
+    def change(data):
+        for f in data.get("failures") or []:
+            if tracked is False:
+                if name not in f["files"]:
+                    f["files"].append(name)
+            else:  # tracked, or no git to tell: treat it as a code change
+                f["code_changed"] = True
+    state.update_session(paths, sid, gate, change)
+
+
+def take_pair(paths, gate, sid, command):
+    """On a success: the first unpaired failure it answers, consumed; or None. Failures past
+    their window are dropped."""
+    parts = skeleton(command)
+    if not sid or not parts:
+        return None
+    found = []
+
+    def change(data):
+        keep, now = [], time.time()
+        for f in reversed(data.get("failures") or []):  # the latest failure first
+            if now - f.get("at", 0) > WINDOW_SECONDS:
+                continue
+            kind = None
+            if not found and not f.get("code_changed"):
+                kind = pair_kind(f, parts, paths.root)
+            if kind:
+                found.append((f, kind))  # a pair consumes its failure
+                continue
+            f["seen"] = f.get("seen", 0) + 1
+            if f["seen"] < WINDOW_SUCCESSES and not f.get("code_changed"):
+                keep.append(f)
+        data["failures"] = list(reversed(keep))
+    if not state.load_session(paths, sid).get("failures"):
+        return None
+    state.update_session(paths, sid, gate, change)
+    if not found:
+        return None
+    failure, kind = found[0]
+    return {"failure": failure, "kind": kind,
+            "worked": gate.clean(" && ".join(p["pattern"] for p in parts if p["pattern"]))}
+
+
+def _q(text):
+    return (text or "").replace('"', "'").replace("`", "'")
+
+
+def proposal(pair, rules):
+    """The one line Claude gets: the fact, and a ready `sayonce remember` call."""
+    f, kind, worked = pair["failure"], pair["kind"], pair["worked"]
+    failed = f["pattern"]
+    for r in rules:  # already learned
+        scope = r.get("scope") or {}
+        if r.get("status") in ("active", "stale") and failed in (scope.get("commands") or []):
+            return None
+    error = f["error_line"] or "exit code %d" % f["exit"]
+    files = ", ".join(f.get("files") or [])
+    if kind == "setup_first":
+        text = "Before %s, run the setup first: %s" % (failed, worked)
+    elif kind == "needs_file":
+        text = "%s needs %s to exist first" % (failed, files)
+    else:
+        text = "Use %s, not %s" % (worked, failed)
+    line = ("sayonce: in this project `%s` failed (%s) and `%s` worked." % (failed, error, worked))
+    if f.get("files"):
+        line += (" Before it worked, %s was created or changed (not tracked by git); if the lesson "
+                 "depends on it, name it in the rule, but never copy its contents."
+                 % ", ".join("`%s`" % n for n in f["files"]))
+    if failed in worked:
+        line += (" The check matches only commands that start with `%s`, so `%s` is not affected."
+                 % (failed, worked))
+    line += (" Unless it was a one-off, record it and tell the user in one line: "
+             "`sayonce remember --kind learned --text \"%s\" --why \"%s fails here: %s\" "
+             "--command \"%s\" --check-command \"%s\" --instead \"run %s\"`."
+             % (_q(text), _q(failed), _q(error), _q(failed), _q(failed), _q(worked)))
+    return line
