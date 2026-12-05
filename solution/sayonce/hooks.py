@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import EDIT_TOOLS, MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
-from . import conditions, cues, enforce, failures, match, project, render, state, store
+from . import conditions, cues, enforce, failures, instructions, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 
@@ -47,32 +47,32 @@ def describe(ctx, count, notice_lines=()):
     what changed come first; the fixed description is kept short so they fit the budget."""
     cli = cli_path(ctx.env)
     fixed = [
-        "sayonce keeps this project's rules with who said them, when and why. They reach you "
-        "automatically: everywhere-rules in .claude/rules/sayonce.md, folder rules when you work on "
-        "matching files, command rules before matching commands; its files don't need to be opened "
-        "and change only through the CLI (`sayonce`, also at %s)." % cli,
-        "`sayonce remember --text \"<rule>\" --why \"<reason>\" --quote \"<user's words>\"` records "
-        "one; add `--path GLOB` for some files, `--command PAT` for a command, `--ends TYPE:VALUE` "
-        "(date:YYYY-MM-DD, branch_merged:<branch>, path_missing:<path>, manual) for when it stops "
-        "applying, `--check-command PAT`/`--check-path GLOB`/`--check-content TEXT` when it forbids a "
-        "command, files or text (blocked once broken twice), `--session` for this session only, `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
-        "--because \"...\"`, `sayonce list`, `sayonce check`.",
-        "Run each sayonce command on its own, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): "
-        "plain calls need no permission prompt.",
-        "If `remember` exits with 3, a kept rule is similar or opposite: ask the user, then re-run "
-        "with `--supersedes ID`, `--merge ID` (combined --text and --why) or `--distinct`.",
-        "An edit or command paused by sayonce with a rule is context, not an error: retry it with "
-        "the rule in mind. One blocked by a rule: do what it says instead; the user can override.",
+        "sayonce keeps this project's rules (who, when, why) and delivers them itself: everywhere-rules "
+        "in .claude/rules/sayonce.md, folder and command rules when they apply. Its files don't need to be opened and "
+        "change only through its CLI (`sayonce`, also at %s)." % cli,
+        "`sayonce remember --text \"<rule>\" --why \"<reason>\" --quote \"<user's words>\"` records one. "
+        "Options: `--path GLOB`, `--command PAT`, `--ends date:YYYY-MM-DD|branch_merged:<branch>|"
+        "path_missing:<path>|manual`, `--check-command PAT`/`--check-path GLOB`/`--check-content TEXT` "
+        "(forbids it; blocked once broken twice), `--session` (this session only), `--instead` (only an "
+        "alternative the text doesn't state). Also `end <id> --because \"...\"`, `list`, `check`, `review`.",
+        "Run each sayonce command alone, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): plain "
+        "calls need no permission prompt.",
+        "Exit 3 means a similar or opposite kept rule: ask the user, then re-run with `--supersedes ID`, "
+        "`--merge ID` (combined --text and --why) or `--distinct`; for a line in the user's CLAUDE.md, "
+        "propose removing it first, then record.",
+        "A pause by sayonce is context, not an error: retry with the rule in mind. A block: do what it "
+        "says instead; the user can override.",
         "Rules kept now: %d." % count,
     ]
     text = "\n".join(fixed)
     if not notice_lines:
         return text
-    room = MAX_INJECT_CHARS - len(text) - 40
+    # The header, the blank line and the '... and N more' line must fit too.
+    room = MAX_INJECT_CHARS - len(text) - len("Since last session:\n\n\n") - len("... and 999 more: `sayonce review`.")
     shown, used = [], 0
     for i, line in enumerate(notice_lines):
         if used + len(line) + 1 > room:
-            shown.append("... and %d more: `sayonce check`." % (len(notice_lines) - i))
+            shown.append("... and %d more: `sayonce review`." % (len(notice_lines) - i))
             break
         shown.append(line)
         used += len(line) + 1
@@ -114,6 +114,14 @@ def session_start(data, ctx):
         for r in state.session_rules(paths, sid):
             lines.append("For this session only (%s): %s Why: %s" % (r["id"], render._sentence(r["text"]),
                                                                     render._sentence(r["why"])))
+    try:
+        for p in instructions.stale_paths(paths):
+            lines.append("%s line %d names `%s`, %s: propose the edit, or `sayonce dismiss --file %s --path %s`."
+                         % (p["file"], p["line"], p["path"], "renamed to `%s` (%s)" % (p["to"], p["commit"])
+                            if p["to"] else "deleted (%s)" % p["commit"], p["file"], p["path"]))
+        lines.extend(instructions.budgets(paths, rules))
+    except Exception as exc:
+        state.log_error(paths, gate, "SessionStart.instructions", exc)
     for where in audit["reported"]:
         lines.append("A possible secret is in %s (your file; sayonce didn't change it). Tell the user so "
                      "they can remove it; don't repeat the value." % where)
@@ -200,7 +208,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 
@@ -403,6 +411,24 @@ def correction(ctx, sid, prompt, found):
     return line, msg, True
 
 
+def keyword_rules(ctx, sid, prompt):
+    """Task keywords (job 3, 3e): a rule with --keyword W comes with a prompt naming W, once."""
+    if not isinstance(prompt, str):
+        return []
+    shown = state.shown(ctx.paths, sid)
+    found = []
+    for r in store.load_rules(ctx.paths):
+        words = (r.get("scope") or {}).get("keywords") or []
+        if (r.get("status") in ("active", "stale") and r["id"] not in shown and words and any(
+                re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(w), prompt, re.I) for w in words)):
+            found.append(r)
+    if not found:
+        return []
+    state.mark_shown(ctx.paths, sid, ctx.gate, [r["id"] for r in found])
+    return ["sayonce: a project rule applies to this task: %s (%s)" % (render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
+            for r in found]
+
+
 def user_prompt_submit(data, ctx):
     prompt = data.get("prompt")
     found = cues.detect(prompt)
@@ -417,6 +443,8 @@ def user_prompt_submit(data, ctx):
         lines.append(line)
     if found["flagged"] and not identified:  # an identified rule is already kept: nothing to record
         lines.append(NUDGE + (SESSION_HINT if found["session"] else ""))
+    if sid:
+        lines.extend(keyword_rules(ctx, sid, prompt))
     if not lines:
         return None
     out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",

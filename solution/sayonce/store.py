@@ -418,9 +418,55 @@ def _serialise(rec):
     return json.dumps(ordered, indent=2, ensure_ascii=False) + "\n"
 
 
+# Who is writing: "cli" when the CLI runs (cli.main sets it), else "hook". One id per process,
+# so the entries of one CLI call (a supersede writes two records) undo together.
+ACTOR = "hook"
+CALL = "%x-%x" % (int(time.time() * 1000), os.getpid())
+
+
 def _journal(paths, gate, op, rule_id, prev):
-    line = json.dumps({"at": now(), "op": op, "id": rule_id, "prev": prev}, ensure_ascii=False)
+    line = json.dumps({"at": now(), "op": op, "id": rule_id, "prev": prev, "by": ACTOR, "call": CALL},
+                      ensure_ascii=False)
     append_line(paths, paths.journal, line, gate)
+
+
+def read_journal(paths):
+    try:
+        with open(paths.journal, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def undo(paths, gate, who):
+    """Reverse the latest CLI write not yet undone (7.3, Phase 7b Q3). Returns [(id, op)]."""
+    entries = read_journal(paths)
+    done = {e.get("call") for e in entries if e.get("op") == "undo"}
+    target = next((e.get("call") for e in reversed(entries)
+                   if e.get("by") == "cli" and e.get("op") != "undo" and e.get("call") not in done), None)
+    if not target:
+        raise UsageError("nothing to undo: no earlier sayonce write of yours in this project")
+    undone = []
+    for e in reversed([e for e in entries if e.get("call") == target and e.get("op") != "undo"]):
+        prev = e.get("prev")
+        if prev is None:  # a create: archive it as undone, so its id is never reused
+            rec = get_rule(paths, e["id"])
+            if rec:
+                rec["status"] = "undone"
+                rec.setdefault("history", []).append({"at": now(), "event": "undone", "by": gate.clean(who or "user")})
+                save_rule(paths, rec, gate, "undo", journal=False)
+        else:
+            save_rule(paths, prev, gate, "undo", journal=False)
+        undone.append((e["id"], e.get("op")))
+    append_line(paths, paths.journal, json.dumps({"at": now(), "op": "undo", "call": target, "by": ACTOR}), gate)
+    return undone
 
 
 def save_rule(paths, rec, gate, op, prev=None, journal=True):

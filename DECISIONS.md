@@ -228,6 +228,8 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
 
 ### Phase 7a: found while building
 
+Accepted by the user after review (2026-12-05).
+
 - **"No module named" added to the piped-failure signatures.** It is `python -m`'s spelling of
   `ModuleNotFoundError`, and the missed trial case (`/…/python3.14: No module named pytest`) has
   no other signature. Prefixes allowed before a signature: up to three `<program>: ` segments
@@ -241,6 +243,39 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
   (escalation, git re-check) is checked by unit tests, not headless.
 - **A folder rule can reach Claude natively before a pause**: in the content check, Claude read
   `src/app.js`, Claude Code loaded the `src/**` rule, and Claude didn't attempt the edit at all.
+
+### Phase 7b decisions (2026-12-05)
+
+- **A new rule against a CLAUDE.md line.** `remember` refuses (exit 3) and names the line. Claude
+  first proposes an edit that removes the line; only after the user accepts the diff does it
+  record the rule in sayonce (who, when, why kept). If the user rejects the edit, nothing is
+  recorded: Claude asks which one wins.
+- **Paths flagged in the user's instruction files**: only path-like tokens that don't exist now
+  and that git history shows were renamed or deleted, with the new name when there is one. The
+  notice repeats each session until fixed, or until dismissed with
+  `sayonce dismiss --file F --path P` (kept in the committed store, so the team shares it).
+- **`undo`** walks back the user's own CLI writes, one call at a time (hook writes, such as an
+  automatic end or an escalation, are not undone). A newly recorded rule is archived as `undone`
+  (ids never reused). A supersede or merge is undone as one step and restores what it replaced.
+- **Budget (30 always-on lines)**: suggests always-on rules whose text names a path or a command,
+  oldest first; `review` lists them too. Usage counting stays a P2 extension.
+
+### Phase 7b: found while building
+
+- **A secret in the user's CLAUDE.md was echoed** by the overlap report (caught by the secrets
+  test). Lines from the user's files are now masked as they're read, and everything the CLI
+  prints passes the secret gate.
+- **A line in the user's own file needs overlap ≥ 0.5 to count as similar** (kept rules: 0.4;
+  opposites unchanged). In the pre-hand-in run, "Order handlers live in `src/api/v1/orders.js`"
+  (a description, not a rule) blocked the rule "Handlers in src/api/v1 must log the request id".
+- **The fixed session-start text was cut from about 1,650 to about 1,280 characters**, so
+  "since last session" notices get about 650 of the 2,000. Before, only one notice fitted and the
+  CLAUDE.md path flag was cut. The room now also counts the header and the "... and N more" line,
+  which point at `sayonce review` (it lists path flags; `check` doesn't).
+- **Pre-hand-in checks compare behaviour, not wording**: in the rejected-edit case Claude asked
+  "whether pnpm or npm wins" as a statement, without a question mark.
+- **For Phase 8**: the validator's plugin-directory checks (not part of the result) want a LICENSE
+  or a `license` in plugin.json, and suggest an icon. The licence is the user's choice.
 
 ### Still open
 

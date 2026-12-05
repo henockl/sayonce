@@ -140,3 +140,27 @@ class SecretsEndToEndTest(ProjectCase):
                                               "tool_response": {"stdout": "sh: deploy: command not found %s\n" % canary_text}})[0].stdout)
         outs.append(self.hook("Stop", {"session_id": "s-1"})[0].stdout)
         self.assert_no_trace([fragment], "\n".join(outs))
+
+    def test_phase_7b_paths(self):
+        import subprocess
+        outs = []
+        for i, (name, canary_text, fragment) in enumerate(canaries()[:6]):
+            with self.subTest(name):
+                self.tearDown(); self.setUp()
+                self.git_init()
+                secret = canary_text.replace("\n", " ")
+                self.write("cfg/%d.json" % i, "{}\n")
+                self.write("CLAUDE.md", "- Use npm for installs here, token %s ok.\n- Config is in `cfg/%d.json` %s.\n"
+                           % (secret, i, secret))
+                subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+                subprocess.run(["git", "commit", "-qm", "i"], cwd=self.root, check=True)
+                subprocess.run(["git", "rm", "-q", "cfg/%d.json" % i], cwd=self.root, check=True)
+                subprocess.run(["git", "commit", "-qm", "rm"], cwd=self.root, check=True)
+                outs = [self.cli("remember", "--text", "Use pnpm for installs here, not npm", "--why", "lockfile").stdout,
+                        self.cli("review").stdout, self.cli("review", "--json").stdout,
+                        self.hook("SessionStart", {"session_id": "s", "source": "startup", "cwd": self.root})[0].stdout]
+                self.remember("Use pnpm for installs here, not npm", "lockfile", "--distinct")
+                self.cli("undo")
+                self.assertIn(fragment, self.read("CLAUDE.md"))  # the user's file is never changed
+                kept = self.all_kept_text()
+                self.assert_no_trace([fragment], "\n".join(outs) + kept)

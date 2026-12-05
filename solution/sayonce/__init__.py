@@ -17,7 +17,7 @@ END_TYPES = ("date", "branch_merged", "branch_exists", "tag_exists",
 END_TYPES_LATER = ("file_contains", "file_lacks")  # P2: refused until supported
 END_TYPES_WITHOUT_VALUE = ("manual",)
 GIT_END_TYPES = ("branch_merged", "branch_exists", "tag_exists")
-STATUSES = ("active", "stale", "ended", "superseded")
+STATUSES = ("active", "stale", "ended", "superseded", "undone")
 TEXT_MAX = 200
 QUOTE_MAX = 300
 

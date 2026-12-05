@@ -72,6 +72,15 @@ A kept rule is similar or opposite; nothing was written. The output lists the ru
 If the user's new statement plainly reverses the old rule, supersede it and tell them. Otherwise
 show them the rules and ask which they want.
 
+If it names a line in the user's own file (`CLAUDE.md line 4`, `.claude/rules/x.md line 2`),
+sayonce never changes that file. Propose an Edit that removes the line (the user sees and accepts
+the diff), then run `remember` again. If the user rejects the edit, record nothing: ask which one
+wins. Use `--distinct` only if the user says both should stand.
+
+To be used with a task rather than a place, add `--keyword WORD` (e.g. `--keyword migration`): the
+rule comes with any prompt naming that word. `sayonce undo` reverses the user's latest sayonce
+change if something was recorded by mistake.
+
 ## 4. To block an existing rule
 
 When the user asks to block a rule that is already kept: `sayonce block ID` (escalates its

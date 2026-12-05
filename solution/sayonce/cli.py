@@ -11,7 +11,7 @@ import sys
 
 from . import EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, VERSION
 from . import GIT_END_TYPES
-from . import conditions, match, project, render, state, store
+from . import conditions, instructions, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
 
@@ -19,16 +19,24 @@ def _marker(verb, rule_id):
     return "sayonce: %s %s" % (verb, rule_id)
 
 
+FILE_SIMILAR = 0.5
+_OUT_GATE = None  # set by main(): everything the CLI prints passes the secret gate
+
+
+def _print(text):
+    print(_OUT_GATE.scrub(text)[0] if _OUT_GATE else text)
+
+
 def _emit(args, marker, lines, payload):
     if args.json:
         out = {"marker": marker} if marker else {}
         out.update(payload)
-        print(json.dumps(out, ensure_ascii=False))
+        _print(json.dumps(out, ensure_ascii=False))
     else:
         if marker:
-            print(marker)
+            _print(marker)
         for line in lines:
-            print(line)
+            _print(line)
 
 
 def _scope_label(rec):
@@ -48,14 +56,25 @@ def _scope_label(rec):
 # ---------------------------------------------------------------- commands
 
 def _overlap_report(args, found):
-    lines = ["not recorded: it overlaps with kept rules"]
-    for f in found:
+    kept = [f for f in found if not f["rule"].get("file")]
+    files = [f for f in found if f["rule"].get("file")]
+    lines = ["not recorded: it overlaps with %s" % " and ".join(
+        x for x in ("kept rules" if kept else "", "the user's instruction files" if files else "") if x)]
+    for f in kept:
         r = f["rule"]
         lines.append("  %s (%s) %s Why: %s [%s]" % (r["id"], _scope_label(r), render._sentence(r["text"]),
                                                   render._sentence(r["why"]), f["relation"]))
-    first = found[0]["rule"]["id"]
-    lines.append("choose: --supersedes %s (the new rule replaces it), --merge %s (one rule combining "
-                 "both; give the combined --text and --why), or --distinct (keep both)" % (first, first))
+    for f in files:
+        lines.append("  %s: \"%s\" [%s] (the user's file; sayonce never changes it)"
+                     % (f["rule"]["id"], f["rule"]["text"], f["relation"]))
+    if kept:
+        first = kept[0]["rule"]["id"]
+        lines.append("choose: --supersedes %s (the new rule replaces it), --merge %s (one rule combining "
+                     "both; give the combined --text and --why), or --distinct (keep both)" % (first, first))
+    if files:
+        lines.append("for the file line: first propose an Edit that removes it (the user sees and accepts the "
+                     "diff), then run this again. If the user rejects the edit, record nothing and ask which "
+                     "one wins. --distinct keeps both, only if the user says both should stand.")
     payload = {"overlap": [{"id": f["rule"]["id"], "text": f["rule"]["text"], "why": f["rule"]["why"],
                             "scope": f["rule"].get("scope"), "relation": f["relation"],
                             "score": f["score"]} for f in found]}
@@ -186,11 +205,14 @@ def cmd_remember(args, paths, gate):
     candidate = store.build_rule(fields, gate, who, sid)
     if args.merge and not any(fields.get(k) for k in store.SCOPE_FIELDS):
         candidate["scope"] = target_recs[0].get("scope")
-    others = [r for r in store.load_rules(paths) if r["id"] not in targets]
+    others = [r for r in store.load_rules(paths) if r["id"] not in targets] + instructions.as_rules(paths)
     found = match.overlaps(candidate, others)
+    # A line in the user's own file is often a description, not a rule ("handlers live in src/api/v1"):
+    # it needs a clearer overlap than a kept rule (Phase 7b, found in the pre-hand-in run).
+    found = [f for f in found if not f["rule"].get("file") or f["relation"] == "opposite" or f["score"] >= FILE_SIMILAR]
     if found and not args.distinct:
         return _overlap_report(args, found)
-    distinct_from = [f["rule"]["id"] for f in found]
+    distinct_from = [f["rule"]["id"] for f in found if not f["rule"].get("file")]
 
     if args.merge:
         rec = store.merge_rule(paths, args.merge, fields, gate, who, sid)
@@ -258,6 +280,77 @@ def cmd_block(args, paths, gate):
     _emit(args, _marker("blocked", rec["id"]),
           ["kept: " + render.rule_line(rec), "blocks: %s %s" % (c["kind"], c["pattern"])],
           {"rule": rec})
+    return EXIT_OK
+
+
+def cmd_undo(args, paths, gate):
+    """Reverse your latest sayonce write (7.3, Phase 7b)."""
+    done = store.undo(paths, gate, args.who or project.git_user_name(paths.root))
+    render.render_all(paths, gate)
+    what = {"created": "recording undone", "superseded": "restored", "merged": "previous wording restored",
+            "ended": "restored", "escalated": "block removed"}
+    lines = ["%s: %s" % (i, what.get(op, "%s undone" % op)) for i, op in done]
+    _emit(args, _marker("undone", done[-1][0]), lines, {"undone": [{"id": i, "op": op} for i, op in done]})
+    return EXIT_OK
+
+
+def cmd_dismiss(args, paths, gate):
+    """Stop flagging a path named in the user's own instruction file (Phase 7b, Q2)."""
+    rel = store._relative(paths.root, args.file, "--file")
+    instructions.dismiss(paths, gate, rel, args.path.strip().rstrip("/"))
+    print("sayonce: dismissed %s in %s" % (args.path, rel))
+    return EXIT_OK
+
+
+def review_report(paths, sid=None):
+    rules = store.load_rules(paths)
+    live = [r for r in rules if r.get("status") in ("active", "stale")]
+    counts = state.breaches(paths)
+    from . import BREACH_THRESHOLD
+    report = {
+        "stale_rules": [{"id": r["id"], "text": r["text"]} for r in live if r.get("status") == "stale"],
+        "stale_paths_in_your_files": instructions.stale_paths(paths),
+        "overlaps": [],
+        "budget": instructions.budgets(paths, rules),
+        "near_block": [{"id": r["id"], "count": (counts.get(r["id"]) or {}).get("count", 0)} for r in live
+                       if r.get("check") and not r["check"].get("escalated")
+                       and (counts.get(r["id"]) or {}).get("count", 0) == BREACH_THRESHOLD - 1],
+        "waiting_for_a_person": [],
+        "session_only": state.session_rules(paths, sid),
+    }
+    for i, r in enumerate(live):
+        for f in match.overlaps(r, live[i + 1:]):
+            report["overlaps"].append({"a": r["id"], "b": f["rule"]["id"], "relation": f["relation"]})
+    for r in live:
+        verdict = conditions.evaluate(paths.root, r) if r.get("ends") else {"outcome": "not_met"}
+        if verdict["outcome"] in ("needs_person", "manual"):
+            report["waiting_for_a_person"].append({"id": r["id"], "until": (r.get("ends") or {}).get("text"),
+                                                   "reason": verdict.get("reason")})
+    return report
+
+
+def cmd_review(args, paths, gate):
+    report = review_report(paths, store.session_id())
+    if args.json:
+        print(gate.scrub(json.dumps(report, ensure_ascii=False))[0])
+        return EXIT_OK
+    out = []
+    for r in report["stale_rules"]:
+        out.append("stale: %s %s" % (r["id"], r["text"]))
+    for p in report["stale_paths_in_your_files"]:
+        out.append("your file: %s line %d names `%s`, %s (dismiss: `sayonce dismiss --file %s --path %s`)" % (
+            p["file"], p["line"], p["path"], "renamed to `%s` in %s" % (p["to"], p["commit"]) if p["to"]
+            else "deleted in %s" % p["commit"], p["file"], p["path"]))
+    for o in report["overlaps"]:
+        out.append("overlap: %s and %s (%s)" % (o["a"], o["b"], o["relation"]))
+    out.extend("budget: " + n for n in report["budget"])
+    for r in report["near_block"]:
+        out.append("one breach from a block: %s (broken %d time%s)" % (r["id"], r["count"], "" if r["count"] == 1 else "s"))
+    for r in report["waiting_for_a_person"]:
+        out.append("waiting for a person: %s (until %s)" % (r["id"], r["until"]))
+    for r in report["session_only"]:
+        out.append("this session only: %s %s" % (r["id"], r["text"]))
+    print(gate.scrub("\n".join(out or ["sayonce: nothing to review"]))[0])
     return EXIT_OK
 
 
@@ -356,6 +449,20 @@ def build_parser():
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=cmd_check)
 
+    u = sub.add_parser("undo", help="reverse your latest sayonce write")
+    u.add_argument("--who")
+    u.add_argument("--json", action="store_true")
+    u.set_defaults(func=cmd_undo)
+
+    d = sub.add_parser("dismiss", help="stop flagging a path named in your own instruction file")
+    d.add_argument("--file", required=True)
+    d.add_argument("--path", required=True)
+    d.set_defaults(func=cmd_dismiss)
+
+    rv = sub.add_parser("review", help="what needs attention: stale, overlaps, budgets, near blocks")
+    rv.add_argument("--json", action="store_true")
+    rv.set_defaults(func=cmd_review)
+
     h = sub.add_parser("hook", help="internal: run a hook handler")
     h.add_argument("event")
     return p
@@ -372,6 +479,9 @@ def main(argv=None):
     root = project.find_root()
     paths = store.Paths(root)
     gate = Gate(root)
+    store.ACTOR = "cli"
+    global _OUT_GATE
+    _OUT_GATE = gate
     try:
         return args.func(args, paths, gate)
     except store.UsageError as exc:

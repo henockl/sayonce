@@ -298,3 +298,12 @@ def rules_for_command(rules, command):
                 found.append((r, part))
                 seen.add(r["id"])
     return found
+
+
+_PATHISH = re.compile(r"`[^`]+`|\b[\w.-]+/[\w./*-]*|\b[\w-]+\.(?:js|ts|tsx|py|go|rs|rb|json|ya?ml|toml|md|sh|sql|css)\b")
+_COMMANDISH = re.compile(r"\b(?:npm|pnpm|yarn|bun|npx|make|git|pytest|python3?|uv|cargo|go|docker|kubectl|terraform)\b")
+
+
+def mentions_path_or_command(text):
+    """A rule that names a path or a command could be scoped (budget suggestions, Phase 7b)."""
+    return bool(_PATHISH.search(text or "") or _COMMANDISH.search(text or ""))

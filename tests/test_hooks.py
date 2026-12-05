@@ -23,7 +23,7 @@ class SessionStartTest(ProjectCase):
         ctx = data["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertLessEqual(len(ctx), MAX_INJECT_CHARS)
-        self.assertIn("change only through the CLI", ctx)
+        self.assertIn("change only through its CLI", ctx)
         self.assertIn("don't need to be opened", ctx)
         self.assertIn("bin/sayonce", ctx)
 
@@ -358,8 +358,8 @@ class EndAndStaleAtStartTest(ProjectCase):
                           "--ends-text", "the audit %d is done" % i, "--distinct")
         msg, ctx = self.start()
         self.assertLessEqual(len(ctx), MAX_INJECT_CHARS)
-        self.assertIn("more: `sayonce check`", ctx)
-        self.assertIn("Run each sayonce command on its own", ctx)
+        self.assertIn("more: `sayonce review`", ctx)
+        self.assertIn("Run each sayonce command alone", ctx)
 
     def test_two_starts_end_once(self):
         self.remember("Leave pages/checkout alone", "the redesign rewrites it", "--path", "pages/checkout",
