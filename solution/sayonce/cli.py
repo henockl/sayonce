@@ -123,29 +123,39 @@ def _short(rec):
     return '"%s"' % render._sentence(rec["text"]).rstrip(".")
 
 
+# Which session-start notices are kept first when they don't all fit (lower = kept first).
+# The user's order: secrets, ended rules, blocks, path flags; then everything else.
+NOTICE_SECRET, NOTICE_ENDED, NOTICE_BLOCK, NOTICE_PATH, NOTICE_SESSION, NOTICE_OTHER, NOTICE_BUDGET = range(7)
+
+
 def notices(report):
     """Plain-text lines on what changed and what needs a person (SessionStart and check)."""
+    return [line for _, line in notice_items(report)]
+
+
+def notice_items(report):
+    """[(priority, line)] in report order."""
     out = []
     for rec, why in report["ended"]:
-        out.append("Ended: %s %s: %s." % (rec["id"], _short(rec), why))
+        out.append((NOTICE_ENDED, "Ended: %s %s: %s." % (rec["id"], _short(rec), why)))
     for rec, missing, hints in report["stale"]:
         parts = []
         for a in missing:
             h = hints.get(a)
             parts.append("`%s`, which no longer exists%s" % (a, " (renamed to `%s` in %s)" % (h["to"], h["commit"]) if h else ""))
-        out.append("Flagged stale: %s %s refers to %s. Ask the user whether to update it "
-                   "(`sayonce remember ... --merge %s`) or end it (`sayonce end %s --because ...`)."
-                   % (rec["id"], _short(rec), "; ".join(parts), rec["id"], rec["id"]))
+        out.append((NOTICE_OTHER, "Flagged stale: %s %s refers to %s. Ask the user whether to update it "
+                    "(`sayonce remember ... --merge %s`) or end it (`sayonce end %s --because ...`)."
+                    % (rec["id"], _short(rec), "; ".join(parts), rec["id"], rec["id"])))
     for rec in report["restored"]:
-        out.append("Restored: %s %s: what it refers to exists again." % (rec["id"], _short(rec)))
+        out.append((NOTICE_OTHER, "Restored: %s %s: what it refers to exists again." % (rec["id"], _short(rec))))
     for rec, why in report["needs_person"]:
         until = (rec.get("ends") or {}).get("text") or ""
-        out.append("Needs a person: %s %s (until %s): %s. Ask the user whether it has happened; "
-                   "it stays active until then." % (rec["id"], _short(rec), until, why))
+        out.append((NOTICE_OTHER, "Needs a person: %s %s (until %s): %s. Ask the user whether it has happened; "
+                    "it stays active until then." % (rec["id"], _short(rec), until, why)))
     for rec in report["manual"]:
-        out.append("Ended only by a person: %s %s (until %s). If you learn it has happened, ask the "
-                   "user, then `sayonce end %s --because ...`." % (rec["id"], _short(rec),
-                                                                 (rec.get("ends") or {}).get("text"), rec["id"]))
+        out.append((NOTICE_OTHER, "Ended only by a person: %s %s (until %s). If you learn it has happened, ask "
+                    "the user, then `sayonce end %s --because ...`." % (rec["id"], _short(rec),
+                                                                       (rec.get("ends") or {}).get("text"), rec["id"])))
     return out
 
 

@@ -108,23 +108,25 @@ def session_start(data, ctx):
     rules = store.load_rules(paths)
     render.render_all(paths, gate, rules)
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
-    from .cli import notices
-    lines = notices(report) if report else []
+    from . import cli as C
+    items = C.notice_items(report) if report else []
     if sid and data.get("source") == "compact":
         for r in state.session_rules(paths, sid):
-            lines.append("For this session only (%s): %s Why: %s" % (r["id"], render._sentence(r["text"]),
-                                                                    render._sentence(r["why"])))
+            items.append((C.NOTICE_SESSION, "For this session only (%s): %s Why: %s" % (
+                r["id"], render._sentence(r["text"]), render._sentence(r["why"]))))
     try:
         for p in instructions.stale_paths(paths):
-            lines.append("%s line %d names `%s`, %s: propose the edit, or `sayonce dismiss --file %s --path %s`."
-                         % (p["file"], p["line"], p["path"], "renamed to `%s` (%s)" % (p["to"], p["commit"])
-                            if p["to"] else "deleted (%s)" % p["commit"], p["file"], p["path"]))
-        lines.extend(instructions.budgets(paths, rules))
+            items.append((C.NOTICE_PATH, "%s line %d names `%s`, %s: propose the edit, or `sayonce dismiss "
+                          "--file %s --path %s`." % (p["file"], p["line"], p["path"], "renamed to `%s` (%s)" % (
+                              p["to"], p["commit"]) if p["to"] else "deleted (%s)" % p["commit"], p["file"], p["path"])))
+        items.extend((C.NOTICE_BUDGET, n) for n in instructions.budgets(paths, rules))
     except Exception as exc:
         state.log_error(paths, gate, "SessionStart.instructions", exc)
     for where in audit["reported"]:
-        lines.append("A possible secret is in %s (your file; sayonce didn't change it). Tell the user so "
-                     "they can remove it; don't repeat the value." % where)
+        items.append((C.NOTICE_SECRET, "A possible secret is in %s (your file; sayonce didn't change it). Tell "
+                      "the user so they can remove it; don't repeat the value." % where))
+    # When they don't all fit, the least important are dropped (sorted is stable: report order within a kind).
+    lines = [line for _, line in sorted(items, key=lambda item: item[0])]
     summary = "sayonce: %d rule%s kept" % (count, "" if count == 1 else "s")
     if audit["masked"]:
         summary += " · masked a secret in %d kept file%s" % (len(audit["masked"]), "" if len(audit["masked"]) == 1 else "s")

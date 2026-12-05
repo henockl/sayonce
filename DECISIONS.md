@@ -277,6 +277,24 @@ Accepted by the user after review (2026-12-05).
 - **For Phase 8**: the validator's plugin-directory checks (not part of the result) want a LICENSE
   or a `license` in plugin.json, and suggest an icon. The licence is the user's choice.
 
+### Phase 7b follow-up (user review, 2026-12-05)
+
+- **Session-start notices are dropped by priority when they don't all fit**, least important first.
+  Kept first: possible secrets in the user's files, then ended rules, then blocks (no block notice
+  exists at session start today: an escalation is announced in the session where it happens),
+  then path flags in the user's files. After those: session-only rules after compaction; stale,
+  restored and waiting-for-a-person rules; budget notices last. Within a kind, report order.
+- **The 0.5 threshold for the user's file lines stays.** The scenario 5 CLAUDE.md half passed
+  four times out of four at 0.5, each time through sayonce's refusal (exit 3) rather than
+  Claude's own initiative. "Order handlers live in `src/api/v1/orders.js`" is now a
+  must-not-match test. Comparing only instruction-like lines wasn't needed.
+- **No code path writes into the user's files**, masked or not: every write and delete goes
+  through `store.write_text`, `store.remove` or the lock, which allow only sayonce's store and its
+  renders (paths resolved, so a symlink to CLAUDE.md is refused). The one exception is Claude
+  Code's own `CLAUDE_ENV_FILE`. A test runs every command and hook against CLAUDE.md,
+  CLAUDE.local.md, `.claude/CLAUDE.md` and a `.claude/rules` file holding secrets, and checks
+  they're byte-identical afterwards.
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the

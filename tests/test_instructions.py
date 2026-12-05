@@ -134,3 +134,95 @@ class KeywordTest(ProjectCase):
         self.assertNotIn("reversible", json.dumps(again or {}))
         other = self.prompt("Write a Migration for orders.", sid="k-2")
         self.assertIn("reversible", other["hookSpecificOutput"]["additionalContext"])
+
+
+class FileOverlapPrecisionTest(ProjectCase):
+    """Phase 7b follow-up: lines in the user's files need overlap >= 0.5 (FILE_SIMILAR)."""
+
+    def test_description_line_must_not_match(self):
+        self.write("CLAUDE.md", "- Order handlers live in `src/api/v1/orders.js`.\n")
+        out = self.cli("remember", "--text", "Handlers in src/api/v1 must log the request id", "--why", "support",
+                       "--path", "src/api/v1/**")
+        self.assertEqual(out.returncode, 0, out.stdout)
+
+    def test_scenario_5_line_still_matches(self):
+        self.write("CLAUDE.md", "# Shop\n\n- Use npm for installs in this project.\n- Keep commits small.\n")
+        for text in ("Use pnpm for installs in this project, not npm.",
+                     "Use pnpm, not npm, for installs in this project"):
+            out = self.cli("remember", "--text", text, "--why", "the monorepo needs workspaces")
+            self.assertEqual(out.returncode, 3, text)
+            self.assertIn("CLAUDE.md line 3", out.stdout)
+            self.assertNotIn("line 4", out.stdout)
+
+
+class UserFilesNeverWrittenTest(ProjectCase):
+    """Phase 7b follow-up: no code path writes (masked or not) into the user's files."""
+
+    def test_write_paths_refuse_user_files(self):
+        import os
+        from sayonce.redact import Gate
+        paths = store.Paths(self.root)
+        self.write("CLAUDE.md", "x\n")
+        self.write(".claude/rules/team.md", "x\n")
+        os.makedirs(paths.store, exist_ok=True)
+        os.symlink(os.path.join(self.root, "CLAUDE.md"), os.path.join(paths.store, "link.md"))
+        for rel in ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules/team.md",
+                    ".claude/sayonce/link.md"):
+            with self.assertRaises(store.UsageError, msg=rel):
+                store.write_text(paths, os.path.join(self.root, rel), "masked", Gate(self.root))
+            with self.assertRaises(store.UsageError, msg=rel):
+                store.remove(paths, os.path.join(self.root, rel))
+
+    def test_every_command_and_hook_leaves_user_files_byte_identical(self):
+        from helpers import canaries
+        self.git_init()
+        secret = canaries()[0][1]
+        files = {"CLAUDE.md": "- Use npm for installs here, token %s ok.\n- Config is in `cfg/a.json`.\n" % secret,
+                 "CLAUDE.local.md": "- My key is %s.\n" % secret,
+                 ".claude/CLAUDE.md": "- Keep commits small.\n",
+                 ".claude/rules/team.md": "---\npaths:\n  - \"web/**\"\n---\n- Token %s for web.\n" % secret}
+        for rel, text in files.items():
+            self.write(rel, text)
+        self.write("cfg/a.json", "{}\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "i")
+        git(self.root, "rm", "-q", "cfg/a.json")
+        git(self.root, "commit", "-qm", "rm")
+        self.cli("remember", "--text", "Use pnpm for installs here, not npm", "--why", "lockfile")
+        self.remember("Use pnpm for installs here, not npm", "lockfile", "--distinct")
+        self.cli("dismiss", "--file", "CLAUDE.md", "--path", "cfg/a.json")
+        for args in (("review",), ("review", "--json"), ("check",), ("list",), ("undo",), ("undo",)):
+            self.cli(*args)
+        for event, data in (("SessionStart", {"session_id": "s", "source": "startup", "cwd": self.root}),
+                            ("UserPromptSubmit", {"session_id": "s", "prompt": "I told you %s" % secret}),
+                            ("SessionStart", {"session_id": "s", "source": "compact", "cwd": self.root})):
+            self.hook(event, data)
+        for rel, text in files.items():
+            self.assertEqual(self.read(rel), text, rel)
+
+
+class NoticePriorityTest(ProjectCase):
+    """Phase 7b follow-up: when notices overflow, the least important are dropped first."""
+
+    def test_secret_ended_and_path_survive_overflow(self):
+        self.git_init()
+        self.write("cfg/a.json", "{}\n")
+        self.write("flag.txt", "x\n")
+        self.write("CLAUDE.md", "- Config is in `cfg/a.json`.\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "i")
+        for i in range(30):
+            self.remember("Frozen area number %d %s" % (i, "q" * 60), "audit %d" % i, "--ends", "manual",
+                          "--ends-text", "the audit %d is done" % i, "--distinct")
+        self.remember("Keep the feature flag on", "launch", "--ends", "path_missing:flag.txt", "--distinct")
+        git(self.root, "rm", "-q", "cfg/a.json", "flag.txt")
+        git(self.root, "commit", "-qm", "rm")
+        from helpers import canaries
+        self.write("CLAUDE.md", "- Config is in `cfg/a.json`.\n- Token %s.\n" % canaries()[0][1])
+        out, data = self.hook("SessionStart", {"session_id": "s", "source": "startup", "cwd": self.root})
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        notes = ctx.split("\n\n")[0].splitlines()[1:]
+        self.assertTrue(notes[0].startswith("A possible secret is in CLAUDE.md line 2"), notes[0])
+        self.assertTrue(notes[1].startswith("Ended: sy-31"), notes[1])
+        self.assertTrue(notes[2].startswith("CLAUDE.md line 1 names `cfg/a.json`"), notes[2])
+        self.assertIn("more: `sayonce review`", notes[-1])
