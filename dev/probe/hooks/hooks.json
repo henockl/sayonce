@@ -1,0 +1,32 @@
+{
+  "description": "sayonce probe: one logging hook per event",
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "SessionStart"]}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "UserPromptSubmit"]}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash|Read|Edit|Write", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "PreToolUse"]}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "PostToolUse"]}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "PostToolUseFailure"]}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "Stop"]}]}
+    ],
+    "InstructionsLoaded": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "InstructionsLoaded"]}]}
+    ],
+    "SubagentStart": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "SubagentStart"]}]}
+    ],
+    "ConfigChange": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/probe.py", "ConfigChange"]}]}
+    ]
+  }
+}

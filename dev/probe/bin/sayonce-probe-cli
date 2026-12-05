@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""sayonce probe CLI: run by Claude through Bash to see what a plugin bin/ command gets.
+
+Prints SAYONCE_SESSION_ID, its own location, the working directory, and the NAMES (never
+values) of CLAUDE* environment variables. Its last line imitates the sayonce write marker
+so the probe can see how Bash output reaches PostToolUse. Python 3.9 compatible.
+"""
+import os
+import sys
+
+print("SAYONCE_SESSION_ID=%s" % os.environ.get("SAYONCE_SESSION_ID", "<unset>"))
+print("CLAUDE_CODE_SESSION_ID=%s" % os.environ.get("CLAUDE_CODE_SESSION_ID", "<unset>"))
+print("cli_path=%s" % os.path.abspath(sys.argv[0]))
+print("cwd=%s" % os.getcwd())
+print("python=%s" % sys.version.split()[0])
+print("claude_env_names=%s" % ",".join(sorted(k for k in os.environ if k.startswith("CLAUDE"))))
+print("sayonce: recorded sy-0")
+
+# `sayonce-probe-cli write`: write into .claude/ from inside the CLI process, as sayonce will.
+if len(sys.argv) > 1 and sys.argv[1] == "write":
+    root = os.environ.get("PROBE_ROOT") or os.getcwd()
+    os.makedirs(os.path.join(root, ".claude", "rules"), exist_ok=True)
+    os.makedirs(os.path.join(root, ".claude", "sayonce-probe"), exist_ok=True)
+    with open(os.path.join(root, ".claude", "sayonce-probe", "cli-wrote.json"), "w") as f:
+        f.write('{"by": "cli"}\n')
+    with open(os.path.join(root, ".claude", "rules", "cli-rule.md"), "w") as f:
+        f.write('---\npaths: ["src/other/**"]\n---\n'
+                "Probe rule with token LATE-CLI-7743: written by the CLI mid-session.\n")
+    print("wrote .claude/sayonce-probe/cli-wrote.json and .claude/rules/cli-rule.md")

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# make-test-project <folder>: builds a throwaway git project for the sayonce probe.
+# The folder must not exist yet, and must be outside this repo (try-plugin refuses the repo).
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: $0 <new folder>"; exit 2; }
+[ ! -e "$1" ] || { echo "$1 already exists"; exit 2; }
+mkdir -p "$1"
+cd "$1"
+git init -q -b main
+git config user.name "Probe"
+git config user.email "probe@example.invalid"
+
+mkdir -p .claude/rules src/api src/other src/late
+cat > CLAUDE.md <<'EOF'
+# Probe project
+
+A throwaway project used to test the sayonce plugin's assumptions.
+Build: none. Tests: none.
+EOF
+cat > .claude/rules/always.md <<'EOF'
+Probe rule with token ALWAYS-ON-7731: this rule has no paths and should load at launch.
+EOF
+cat > .claude/rules/scoped.md <<'EOF'
+---
+paths: ["src/api/**"]
+---
+Probe rule with token SCOPED-API-4410: this rule should load only for files under src/api/.
+EOF
+printf 'def handler():\n    return "api"\n' > src/api/x.py
+printf 'def helper():\n    return "other"\n' > src/other/y.py
+printf 'def late():\n    return "late"\n' > src/late/z.py
+printf 'console.log("hi")\n' > src/api/util.js
+git add -A
+git commit -qm "probe project"
+echo "made $(pwd)"
