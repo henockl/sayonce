@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""sayonce command-line entry. Claude runs it through Bash; the hooks run `sayonce hook <EVENT>`."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from sayonce.cli import main  # noqa: E402
+
+sys.exit(main(sys.argv[1:]))

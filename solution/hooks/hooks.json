@@ -1,0 +1,11 @@
+{
+  "description": "sayonce: every hook calls the same engine with the event name",
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/sayonce", "hook", "SessionStart"], "timeout": 10}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/sayonce", "hook", "PreToolUse"], "timeout": 10}]}
+    ]
+  }
+}

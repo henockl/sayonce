@@ -1,5 +1,6 @@
 {
-  "name": "never-say-it-twice",
+  "name": "sayonce",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "A project memory for Claude Code: keeps decisions and rules with their reasons, ends them when they stop applying, and brings them back only where they belong.",
+  "author": { "name": "henockl" }
 }

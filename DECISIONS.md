@@ -16,7 +16,7 @@ used `claude -p`; the behaviour tests (U6, U26) used the default model, the rest
 | U4 | JSON-style `paths: ["src/api/**"]` scopes a rule | **Holds** | `scoped.md` loaded only when `src/api/x.py` was read, never for `src/other/y.py`. `InstructionsLoaded` reports `load_reason: path_glob_match`, the triggering file, and `globs: ["src/api"]`: the glob comes back normalised, not as written. | Match `InstructionsLoaded` events to rules by the rule file's path, never by `globs`. |
 | U5 | A rule file created mid-session loads in that session | **Holds** | A rule written by a hook at `UserPromptSubmit`, and one written by a CLI process in the middle of a turn, both loaded on the next matching Read. | Hook delivery is not needed for rules created in the current session; native loading covers them. |
 | U6 | `PreToolUse` context reaches Claude in time | **Partly** | Context attached to an Edit arrived after that edit was written. Claude wrote `ping()` without the required docstring, then made a second edit to add it. The same context was injected again on the second edit. | Needs a choice (see proposals, P2). Dedupe confirmed necessary. |
-| U7 | A hook `allow` removes the permission prompt for plain `sayonce …` calls | **Holds (headless)** | In `-p` mode with Bash not pre-approved, the plain CLI call ran on the hook's `allow`; `sayonce-probe-cli && echo chained` (not allowed by the hook) was refused with "requires approval". | None. Chained calls will prompt; that's acceptable. Interactive check pending. |
+| U7 | A hook `allow` removes the permission prompt for plain `sayonce …` calls | **Holds (headless)**; interactive check pending | In `-p` mode with Bash not pre-approved, the plain CLI call ran on the hook's `allow`; `sayonce-probe-cli && echo chained` (not allowed by the hook) was refused with "requires approval". | None. Chained calls will prompt; that's acceptable. Interactive check pending. |
 | U9 | A non-zero Bash exit fires `PostToolUseFailure` | **Holds** | `false` and `ls /nope` fired `PostToolUseFailure` only (never `PostToolUse`). `error` = `"Exit code 1\n<stderr>"`. | Failures come from `PostToolUseFailure` only (see proposals, P3). |
 | U11 | Hook cost | **Holds** | About 22 ms per call (Python start-up included) on both Pythons, with the probe's small workload. | Leaves ~125 ms for the engine. Re-measure with 200 rules in Phase 8. |
 | U13 | Hook/CLI writes under `.claude/` cause no prompts or `ConfigChange` | **Holds; new finding** | No `ConfigChange` events and no prompts when a hook or the CLI process wrote under `.claude/`. But a Bash command that itself names a `.claude/` path (Claude writing the file with a heredoc) was held for approval even with Bash allowed. The CLAUDE.md diff prompt needs the interactive check. | All writes under `.claude/` go through the CLI or hooks, never through Claude-written shell commands. Skills must say so. |
@@ -26,7 +26,7 @@ used `claude -p`; the behaviour tests (U6, U26) used the default model, the rest
 | U25 | The project's `.claude/rules/` load under try-plugin's flags | **Holds** | `always.md` loaded at `session_start`; `scoped.md` on a matching read. | The render strategy (S3) stands. |
 | U26 | A deny reason reaches Claude and it takes the alternative | **Holds** | `npm test` was denied with the reason; Claude ran `make check` without asking and told the user how to end the rule. | None. |
 | U27 | Hook `cwd` vs project root | **Holds as feared** | After `cd src`, the hook's `cwd` and the Bash working directory stay in `src` for later calls; `CLAUDE_PROJECT_DIR` stays at the root. | Hooks resolve the root from `CLAUDE_PROJECT_DIR` first; the CLI walks up from its working directory. |
-| U28 | `CLAUDE_ENV_FILE` export reaches later Bash calls | **Holds** (start, resume, subagent); `/clear` pending | `SAYONCE_SESSION_ID` equalled the hook's `session_id` at startup, after `--resume` (`SessionStart` fired with `source: resume`, same id) and in a subagent's Bash call. `CLAUDE_ENV_FILE` is set only for `SessionStart` hooks. | Layer 1 works. New finding: see proposals, P1. |
+| U28 | `CLAUDE_ENV_FILE` export reaches later Bash calls | **Holds** | `SAYONCE_SESSION_ID` equalled the hook's `session_id` at startup, after `--resume` (`SessionStart` with `source: resume`, same id), after `/clear` (`SessionStart` with `source: clear`, a new id, and both variables switched to it; tested headless by sending `/clear` as a message in a stream-json session) and in a subagent's Bash call. `CLAUDE_ENV_FILE` is set only for `SessionStart` hooks. | Layer 1 works. See decision P1. |
 
 ### Other findings
 
@@ -40,27 +40,31 @@ used `claude -p`; the behaviour tests (U6, U26) used the default model, the rest
   `interrupted`, `isImage`, `noOutputExpected`. The write marker was in `stdout` as printed.
 - **`claude plugin validate`** passes, with two warnings that matter later: a `bin/` folder
   makes claude.ai (not Claude Code) refuse the plugin, and the plugin directory wants a
-  LICENSE. Neither affects Claude Code; a LICENSE is cheap to add in Phase 8.
-- **Each `SessionStart` appends to the same env file** on resume; repeated identical
-  exports are harmless.
+  LICENSE. Neither affects Claude Code; a LICENSE is### Decisions on the proposals (2026-12-05)
 
-### Proposals (not applied; waiting for approval)
+All five accepted; the approach document is updated to match (sections 1, 3, 5, 7.3–7.6, 8.4).
 
-- **P1. Session id fallback.** The Bash tool's environment already carries
-  `CLAUDE_CODE_SESSION_ID`, equal to the hook's `session_id` (at start, after resume, in a
-  subagent). It isn't in the docs pages read, so it can't replace layer 1, but the CLI can read
-  `SAYONCE_SESSION_ID` first and `CLAUDE_CODE_SESSION_ID` second. Change to approach 7.6 layer 1.
-- **P2. Scoped rules on Edit/Write (U6).** Context on an Edit arrives after the edit. Options:
-  (a) accept the follow-up edit (one extra edit; the rule is still followed); (b) the first time
-  an Edit/Write hits a scoped rule Claude hasn't seen this session, deny once with the rule as the
-  reason, so the retry is right first time. Native loading on Read already covers the common case
-  (Claude reads before it edits), so this only fires for blind writes. Recommendation: (b), and
-  only for rules not yet shown. Change to approach job 3 and 7.4.
-- **P3. Failures from one event (U9).** `PostToolUse` never fired for a failed command, so the
-  "detect failure in both events and de-duplicate by `tool_use_id`" safeguard can go. Change to
-  approach U9 and 7.4 (`PostToolUse` row).
-- **P4. Writes under `.claude/` (U13).** State in the skills, and in the `SessionStart` description,
-  that sayonce's files are changed only through the `sayonce` CLI, never edited by hand. Change
-  to approach section 1 (telling Claude that sayonce exists).
-- **P5. `InstructionsLoaded` matching (U4).** Match by rule file path, not `globs`. Change to
-  approach job 3.
+- **P1. Session id fallback: accepted.** The CLI reads `SAYONCE_SESSION_ID` first and
+  `CLAUDE_CODE_SESSION_ID` second. Order settled by the `/clear` result: the two always
+  agreed (start, resume, `/clear`, subagent), so the documented mechanism goes first.
+  Layer 2 stays the authority: when `PostToolUse` confirms a write, the hook's own
+  `session_id` is the write's session, and a differing layer 1 stamp is corrected.
+- **P2. Unseen scoped rules on Edit/Write: accepted, with conditions.** `PreToolUse` denies
+  an Edit, Write or NotebookEdit once per rule per session when it touches a path whose scoped
+  rule hasn't been shown, with the rule as the reason. Conditions: it is not a breach and never
+  touches job 6's counters; the reason is worded as context, not as a violation; at most once per
+  rule per session, after which the rule counts as shown; native loads and Read/Bash deliveries
+  also count as shown; Edit, Write and NotebookEdit only.
+- **P3. Failures from one event: accepted.** Failures come from `PostToolUseFailure` only; the
+  both-events safeguard is dropped.
+- **P4. sayonce's files change only through the CLI: accepted and enforced.** Besides saying so
+  in the `SessionStart` description and the skills, `PreToolUse` denies Edit, Write and
+  NotebookEdit on `.claude/sayonce/**`, `.claude/rules/sayonce.md` and
+  `.claude/rules/sayonce/**`, naming the CLI command to use instead.
+- **P5. `InstructionsLoaded` matching: accepted.** Events are matched to rules by the rule
+  file's path, never by `globs`.
+
+### Still open
+
+- U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the
+  interactive check in `../sayonce-probe-projects/p2`. None of them blocks Phase 1.

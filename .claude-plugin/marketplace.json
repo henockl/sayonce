@@ -1,11 +1,11 @@
 {
-  "name": "never-say-it-twice",
-  "owner": { "name": "Your name" },
+  "name": "sayonce",
+  "owner": { "name": "henockl" },
   "plugins": [
     {
-      "name": "never-say-it-twice",
+      "name": "sayonce",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "A project memory for Claude Code: keeps decisions and rules with their reasons, ends them when they stop applying, and brings them back only where they belong."
     }
   ]
 }

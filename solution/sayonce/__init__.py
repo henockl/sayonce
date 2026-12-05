@@ -1,0 +1,32 @@
+"""sayonce: a project memory for Claude Code.
+
+Hooks decide when; the session's own Claude decides what; this package does the rest
+(storing, rendering, redacting). Standard library only, Python 3.9 compatible.
+"""
+
+VERSION = "0.1.0"
+
+# Environment variables. SessionStart exports both SAYONCE_* through CLAUDE_ENV_FILE.
+ROOT_VAR = "SAYONCE_ROOT"
+SESSION_VARS = ("SAYONCE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")  # read in this order
+
+# Rule records (approach 7.2).
+KINDS = ("decision", "rule", "learned", "constraint")
+END_TYPES = ("date", "session", "branch_merged", "branch_exists", "tag_exists",
+             "path_exists", "path_missing", "file_contains", "file_lacks", "manual")
+END_TYPES_WITHOUT_VALUE = ("session", "manual")
+STATUSES = ("active", "stale", "ended", "superseded")
+TEXT_MAX = 200
+QUOTE_MAX = 300
+
+# Constants (approach 7.5).
+MAX_INJECT_CHARS = 2000
+SESSION_RETENTION_DAYS = 7
+KNOWN_VALUE_MIN = 6
+PLACEHOLDER = "[secret removed]"
+
+# Exit codes (approach 7.3).
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_OVERLAP = 3
+EXIT_SECRET = 4

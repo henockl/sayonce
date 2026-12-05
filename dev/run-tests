@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# dev/run-tests [unittest args]: runs the test suite on Python 3.9 (macOS system) and the
+# python3 on PATH. sayonce must work on 3.9, so both must pass.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+status=0
+ran=0
+seen=""
+for py in /usr/bin/python3 python3; do
+  command -v "$py" >/dev/null 2>&1 || continue
+  version="$("$py" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
+  case " $seen " in *" $version "*) continue ;; esac
+  seen="$seen $version"
+  echo "== Python $version ($py)"
+  "$py" -m unittest discover -s tests -t tests "$@" || status=1
+  ran=$((ran + 1))
+done
+[ "$ran" -gt 0 ] || { echo "no python3 found"; exit 1; }
+exit $status

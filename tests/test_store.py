@@ -1,0 +1,132 @@
+import json
+import os
+import subprocess
+import sys
+
+from helpers import BIN, ProjectCase, clean_env
+from sayonce import store
+from sayonce.redact import Gate
+
+
+def fields(**kw):
+    base = {"text": "Use pnpm", "why": "the lockfile is pnpm's"}
+    base.update(kw)
+    return base
+
+
+class ValidationTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.g = Gate(None, {})
+
+    def build(self, **kw):
+        return store.build_rule(fields(**kw), self.g, "Dana", None)
+
+    def test_required_and_limits(self):
+        with self.assertRaises(store.UsageError):
+            self.build(why="")
+        with self.assertRaises(store.UsageError):
+            self.build(text="x" * 201)
+        with self.assertRaises(store.UsageError):
+            self.build(kind="opinion")
+        with self.assertRaises(store.UsageError):
+            self.build(always=True, paths=["src/**"])
+        with self.assertRaises(store.UsageError):
+            self.build(ends_text="when it's done")
+
+    def test_scope_defaults_to_always(self):
+        self.assertTrue(self.build()["scope"]["always"])
+        rec = self.build(paths=["src/**"])
+        self.assertFalse(rec["scope"]["always"])
+        self.assertEqual(rec["scope"]["paths"], ["src/**"])
+
+    def test_ends(self):
+        self.assertEqual(self.build(ends="branch_merged:redesign")["ends"]["value"], "redesign")
+        self.assertIsNone(self.build(ends="session")["ends"]["value"])
+        for bad in ("someday:soon", "date:next week", "path_missing:"):
+            with self.assertRaises(store.UsageError):
+                self.build(ends=bad)
+
+    def test_quote_truncated(self):
+        rec = self.build(quote="word " * 100)
+        self.assertLessEqual(len(rec["quote"]), 300)
+
+    def test_history_entry(self):
+        rec = store.build_rule(fields(), self.g, "Dana", "sess-1")
+        self.assertEqual(rec["history"][0]["event"], "created")
+        self.assertEqual(rec["history"][0]["by"], "Dana")
+        self.assertEqual(rec["history"][0]["session"], "sess-1")
+        self.assertNotIn("session", store.build_rule(fields(), self.g, "Dana", None)["history"][0])
+
+
+class LedgerTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = store.Paths(self.root)
+        self.g = Gate(None, {})
+
+    def test_ids_are_sequential_and_skip_archived(self):
+        a = store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        b = store.add_rule(self.paths, fields(text="Two"), self.g, "Dana", None)
+        self.assertEqual((a["id"], b["id"]), ("sy-1", "sy-2"))
+        store.end_rule(self.paths, "sy-2", "no longer true", self.g, "Dana", None)
+        c = store.add_rule(self.paths, fields(text="Three"), self.g, "Dana", None)
+        self.assertEqual(c["id"], "sy-3")
+
+    def test_ids_unique_under_contention(self):
+        procs = [subprocess.Popen([sys.executable, BIN, "remember", "--text", "Rule %d" % i,
+                                   "--why", "testing contention"], cwd=self.root,
+                                  env=clean_env(SAYONCE_ROOT=self.root),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for i in range(8)]
+        for p in procs:
+            _, err = p.communicate()
+            self.assertEqual(p.returncode, 0, err)
+        rules = store.load_rules(self.paths)
+        self.assertEqual(sorted(r["id"] for r in rules), sorted("sy-%d" % i for i in range(1, 9)))
+        self.assertEqual(sorted(r["text"] for r in rules), sorted("Rule %d" % i for i in range(8)))
+
+    def test_atomic_writes_leave_no_temp_files(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        leftovers = [n for _, _, files in os.walk(self.paths.store) for n in files if n.startswith(".tmp-")]
+        self.assertEqual(leftovers, [])
+
+    def test_end_moves_to_archive(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        rec = store.end_rule(self.paths, "sy-1", "we moved to bun", self.g, "Lee", "s-9")
+        self.assertFalse(self.exists(".claude/sayonce/rules/sy-1.json"))
+        self.assertTrue(self.exists(".claude/sayonce/archive/sy-1.json"))
+        self.assertEqual(rec["status"], "ended")
+        self.assertEqual(rec["history"][-1]["because"], "we moved to bun")
+        self.assertEqual(rec["history"][-1]["session"], "s-9")
+        with self.assertRaises(store.UsageError):
+            store.end_rule(self.paths, "sy-1", "again", self.g, "Lee", None)
+        with self.assertRaises(store.UsageError):
+            store.end_rule(self.paths, "sy-99", "missing", self.g, "Lee", None)
+
+    def test_refuses_writes_outside_its_files(self):
+        for rel in ("CLAUDE.md", ".claude/settings.json", ".claude/rules/other.md", "src/x.py"):
+            with self.assertRaises(store.UsageError):
+                store.write_text(self.paths, os.path.join(self.root, rel), "x", self.g)
+
+    def test_journal_records_changes(self):
+        store.add_rule(self.paths, fields(), self.g, "Dana", None)
+        store.end_rule(self.paths, "sy-1", "done", self.g, "Dana", None)
+        lines = [json.loads(l) for l in self.read(".claude/sayonce/local/journal.jsonl").splitlines()]
+        self.assertEqual([l["op"] for l in lines], ["created", "ended"])
+        self.assertIsNone(lines[0]["prev"])
+        self.assertEqual(lines[1]["prev"]["status"], "active")
+
+
+class SessionStampTest(ProjectCase):
+    def stamp(self, **env_vars):
+        out = self.cli("remember", "--text", "x rule", "--why", "y reason", "--json",
+                       env=clean_env(SAYONCE_ROOT=self.root, **env_vars))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)["rule"]["history"][0].get("session")
+
+    def test_read_order(self):
+        self.assertEqual(self.stamp(SAYONCE_SESSION_ID="a-1"), "a-1")
+        self.assertEqual(self.stamp(CLAUDE_CODE_SESSION_ID="b-2"), "b-2")
+        self.assertEqual(self.stamp(SAYONCE_SESSION_ID="a-1", CLAUDE_CODE_SESSION_ID="b-2"), "a-1")
+        self.assertIsNone(self.stamp())
