@@ -48,4 +48,4 @@ class CueRulesTest(unittest.TestCase):
 
     def test_bad_input(self):
         for value in (None, "", "   ", 42):
-            self.assertEqual(cues.detect(value), {"flagged": False, "kinds": []})
+            self.assertEqual(cues.detect(value), {"flagged": False, "kinds": [], "override": False, "override_ids": []})

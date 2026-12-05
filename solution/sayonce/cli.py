@@ -140,6 +140,7 @@ def cmd_remember(args, paths, gate):
         "ends": args.ends, "ends_text": args.ends_text, "anchors": args.anchor,
         "instead": args.instead, "quote": args.quote,
     }
+    fields["check"] = store.check_from(paths.root, args.check_command, args.check_path, args.block)
     fields["paths"] = store.normalise_paths(paths.root, args.path)
     _prepare_ends(paths.root, fields)
     anchors = store.normalise_anchors(paths.root, args.anchor)
@@ -207,6 +208,20 @@ def cmd_list(args, paths, gate):
     return EXIT_OK
 
 
+def cmd_block(args, paths, gate):
+    """Block a rule now (job 6): add a check, or escalate the one it has."""
+    state.ensure(paths, gate)
+    check = store.check_from(paths.root, args.check_command, args.check_path, True)
+    rec = store.set_check(paths, args.id, check, gate, args.who or project.git_user_name(paths.root),
+                          store.session_id())
+    render.render_all(paths, gate)
+    c = rec["check"]
+    _emit(args, _marker("blocked", rec["id"]),
+          ["kept: " + render.rule_line(rec), "blocks: %s %s" % (c["kind"], c["pattern"])],
+          {"rule": rec})
+    return EXIT_OK
+
+
 def cmd_show(args, paths, gate):
     rec = store.get_rule(paths, args.id)
     if not rec:
@@ -216,6 +231,11 @@ def cmd_show(args, paths, gate):
         return EXIT_OK
     print(render.rule_line(rec))
     print("status: %s; kind: %s; applies: %s" % (rec.get("status"), rec.get("kind"), _scope_label(rec)))
+    if rec.get("check"):
+        c = rec["check"]
+        n = (state.breaches(paths).get(rec["id"]) or {}).get("count", 0)
+        print("check: %s %s; %s; broken %d time%s here" % (c["kind"], c["pattern"],
+              "blocked" if c.get("escalated") else "not blocked yet", n, "" if n == 1 else "s"))
     if rec.get("quote"):
         print("said: \"%s\"" % rec["quote"])
     for h in rec.get("history") or []:
@@ -256,8 +276,20 @@ def build_parser():
                    help="the new rule replaces this one (repeatable)")
     r.add_argument("--merge", metavar="ID", help="rewrite this rule with the combined --text and --why")
     r.add_argument("--distinct", action="store_true", help="keep it even if it overlaps kept rules")
+    r.add_argument("--check-command", metavar="PAT", help="a command the rule forbids (job 6)")
+    r.add_argument("--check-path", metavar="GLOB", help="files the rule forbids editing (job 6)")
+    r.add_argument("--block", action="store_true",
+                   help="block from the first attempt; only when the user asked for a block")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=cmd_remember)
+
+    b = sub.add_parser("block", help="block a rule now: add a check, or escalate its check")
+    b.add_argument("id")
+    b.add_argument("--check-command", metavar="PAT")
+    b.add_argument("--check-path", metavar="GLOB")
+    b.add_argument("--who")
+    b.add_argument("--json", action="store_true")
+    b.set_defaults(func=cmd_block)
 
     e = sub.add_parser("end", help="end a rule by hand")
     e.add_argument("id")

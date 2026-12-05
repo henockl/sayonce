@@ -11,11 +11,10 @@ import shlex
 import sys
 import time
 
-from . import MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
-from . import conditions, cues, match, project, render, state, store
+from . import EDIT_TOOLS, MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
+from . import conditions, cues, enforce, match, project, render, state, store
 from .redact import Gate, SecretRefused
 
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 
 
 class Context:
@@ -55,14 +54,15 @@ def describe(ctx, count, notice_lines=()):
         "`sayonce remember --text \"<rule>\" --why \"<reason>\" --quote \"<user's words>\"` records "
         "one; add `--path GLOB` for some files, `--command PAT` for a command, `--ends TYPE:VALUE` "
         "(date:YYYY-MM-DD, branch_merged:<branch>, path_missing:<path>, manual) for when it stops "
-        "applying, `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
+        "applying, `--check-command PAT`/`--check-path GLOB` when it forbids a command or files "
+        "(blocked once broken twice), `--instead` only for an alternative the text doesn't state. `sayonce end <id> "
         "--because \"...\"`, `sayonce list`, `sayonce check`.",
         "Run each sayonce command on its own, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): "
         "plain calls need no permission prompt.",
         "If `remember` exits with 3, a kept rule is similar or opposite: ask the user, then re-run "
         "with `--supersedes ID`, `--merge ID` (combined --text and --why) or `--distinct`.",
         "An edit or command paused by sayonce with a rule is context, not an error: retry it with "
-        "the rule in mind.",
+        "the rule in mind. One blocked by a rule: do what it says instead; the user can override.",
         "Rules kept now: %d." % count,
     ]
     text = "\n".join(fixed)
@@ -135,7 +135,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 
@@ -192,43 +192,94 @@ def _allow(reason):
                                    "permissionDecisionReason": reason}}
 
 
-def _pause(ctx, sid, items, before, retry):
-    """One deny for every unseen rule in `items` [(rule, where)], worded as context (job 3).
+def _fit(lines, room):
+    """Keep whole lines while they fit `room` characters; the first one is cut if it must."""
+    kept, size = [], 0
+    for line in lines:
+        if kept and size + len(line) + 1 > room:
+            break
+        kept.append(line[:room])
+        size += len(line) + 1
+    return kept
 
-    Never a breach. Rules that don't fit the size limit stay unshown for the next call."""
-    shown = state.shown(ctx.paths, sid)
-    items = [(r, where) for r, where in items if r["id"] not in shown]
-    if not items:
-        return None
-    head = "sayonce: before this %s, project rules apply:" % before
-    tail = "The %s was paused only so it can be done with these rules in mind; %s" % (before, retry)
-    lines, ids, size = [], [], len(head) + len(tail) + 2
+
+def _pause_lines(items, room):
+    """Pause lines [(rule, where)] that fit, and the ids they show (job 3)."""
+    lines, ids, size = [], [], 0
     for r, where in items:
         line = "- for %s: %s (%s)" % (where, render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
-        if lines and size + len(line) + 1 > MAX_INJECT_CHARS:
+        if lines and size + len(line) + 1 > room:
             break
-        lines.append(line[:MAX_INJECT_CHARS - len(head) - len(tail) - 4])
+        lines.append(line[:room])
         ids.append(r["id"])
         size += len(line) + 1
-    state.mark_shown(ctx.paths, sid, ctx.gate, ids)
-    return _deny("\n".join([head] + lines + [tail]))
+    return lines, ids
+
+
+def guard_tool_call(ctx, data, scoped, before, retry):
+    """Job 6's ladder, then job 3's one-time pause for scoped rules not yet shown, as ONE
+    output (approach 7.4). `scoped` is [(rule, where)] from the scope match."""
+    sid = data.get("session_id")
+    verdict = enforce.judge(ctx.paths, ctx.gate, sid, data.get("tool_name"),
+                            data.get("tool_input") or {})
+    handled = set(verdict["handled"])
+    shown = state.shown(ctx.paths, sid) if sid else set()
+    pauses = verdict["pause"] + [(r, w) for r, w in scoped
+                                 if r["id"] not in handled and r["id"] not in shown]
+    if not sid:
+        pauses = []
+    notes = (["sayonce: %s ended: %s." % (r["id"], why) for r, why in verdict["ended"]]
+             + [enforce.override_line(r, w) for r, w in verdict["overridden"]]
+             + [enforce.remind_line(r, w, n) for r, w, n in verdict["remind"]])
+    out = None
+    if verdict["deny"]:
+        head = "sayonce: this %s was not run: it is blocked by project rules." % before
+        tail = "Do what the rule says instead. " + enforce.OVERRIDE_NOTE
+        blocks = _fit([enforce.deny_line(r, w, n) for r, w, n in verdict["deny"]],
+                      MAX_INJECT_CHARS - len(head) - len(tail) - 4)
+        room = MAX_INJECT_CHARS - len(head) - len(tail) - sum(len(b) + 1 for b in blocks) - 60
+        extra, ids = _pause_lines(pauses, room) if pauses and room > 200 else ([], [])
+        if extra:
+            extra = ["Also, before this %s, these project rules apply:" % before] + extra
+            state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+        out = _deny("\n".join([head] + blocks + extra + [tail]))
+    elif pauses:
+        head = "sayonce: before this %s, project rules apply:" % before
+        tail = "The %s was paused only so it can be done with these rules in mind; %s" % (before, retry)
+        room = MAX_INJECT_CHARS - len(head) - len(tail) - 4
+        lines, ids = _pause_lines(pauses, room)
+        state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+        out = _deny("\n".join([head] + lines + [tail]))
+    elif notes:
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                      "additionalContext": "\n".join(_fit(notes, MAX_INJECT_CHARS))}}
+    if out:  # it may quote the command or path, which may hold a secret
+        spec = out["hookSpecificOutput"]
+        for key in ("permissionDecisionReason", "additionalContext"):
+            if key in spec:
+                spec[key] = ctx.gate.scrub(spec[key])[0]
+    if verdict["escalated"]:
+        out = out or {}
+        out["systemMessage"] = "; ".join(
+            "sayonce: %s is now blocked after %d breaches" % (i, enforce.BREACH_THRESHOLD)
+            for i in verdict["escalated"]) + "."
+    return out
 
 
 def pre_tool_use(data, ctx):
     sid = data.get("session_id")
+    tool_input = data.get("tool_input") or {}
     if data.get("tool_name") == "Bash":
-        command = (data.get("tool_input") or {}).get("command")
+        command = tool_input.get("command")
         if is_plain_cli_call(command, cli_path(ctx.env)):
             return _allow("sayonce's own CLI; it reads and writes only this project's sayonce files")
-        if not sid or not isinstance(command, str):
+        if not isinstance(command, str):
             return None
-        found = match.rules_for_command(store.load_rules(ctx.paths), command)
-        items = [(r, "`%s`" % part) for r, part in found]
-        return _pause(ctx, sid, items, "command",
-                      "retry it, or run what the rules say instead.") if items else None
+        found = match.rules_for_command(store.load_rules(ctx.paths), command) if sid else []
+        return guard_tool_call(ctx, data, [(r, "`%s`" % part) for r, part in found], "command",
+                               "retry it, or run what the rules say instead.")
     if data.get("tool_name") not in EDIT_TOOLS:
         return None
-    tool_input = data.get("tool_input") or {}
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not target:
         return None
@@ -239,11 +290,10 @@ def pre_tool_use(data, ctx):
             "sayonce CLI. To change a rule, end it with `sayonce end <id> --because \"...\"` and "
             "record the new one with `sayonce remember --text \"...\" --why \"...\"`. "
             "`sayonce list` shows the ids." % rel_path)
-    if rel_path and sid:
-        found = match.rules_for_path(store.load_rules(ctx.paths), rel_path)
-        if found:
-            return _pause(ctx, sid, [(r, rel_path) for r in found], "edit", "retry it.")
-    return None
+    if not rel_path:
+        return None
+    found = match.rules_for_path(store.load_rules(ctx.paths), rel_path) if sid else []
+    return guard_tool_call(ctx, data, [(r, rel_path) for r in found], "edit", "retry it.")
 
 
 # ---------------------------------------------------------------- InstructionsLoaded
@@ -272,7 +322,8 @@ def user_prompt_submit(data, ctx):
     sid = data.get("session_id")
     if sid:
         state.ensure(ctx.paths, ctx.gate)
-        state.start_turn(ctx.paths, sid, ctx.gate, found["flagged"])
+        state.start_turn(ctx.paths, sid, ctx.gate, found["flagged"], found["override"],
+                         found["override_ids"])
     if not found["flagged"]:
         return None
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": NUDGE}}

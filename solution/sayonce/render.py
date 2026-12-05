@@ -31,6 +31,8 @@ def rule_line(rec):
         parts.append("Until: " + _sentence(ends["text"]))
     if rec.get("instead"):
         parts.append("Instead: " + _sentence(rec["instead"]))
+    if (rec.get("check") or {}).get("escalated"):
+        parts.append("(Blocked.)")
     if rec.get("status") == "stale":
         missing = next((h.get("missing") for h in reversed(rec.get("history") or [])
                         if h.get("event") == "stale"), None)

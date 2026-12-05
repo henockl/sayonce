@@ -63,9 +63,10 @@ def touch_session(paths, session_id, gate, **fields):
     return update_session(paths, session_id, gate, lambda data: data.update(fields))
 
 
-def start_turn(paths, session_id, gate, flagged):
-    """A new turn record (approach 7.6): start time, flag, no recorded ids. Never the prompt."""
-    turn = {"started": store.now(), "flagged": bool(flagged), "recorded": []}
+def start_turn(paths, session_id, gate, flagged, override=False, override_ids=()):
+    """A new turn record (approach 7.6): start time, flags, ids. Never the prompt text."""
+    turn = {"started": store.now(), "flagged": bool(flagged), "recorded": [],
+            "override": bool(override), "override_ids": list(override_ids), "overridden": []}
     return update_session(paths, session_id, gate, lambda data: data.update(turn=turn))
 
 
@@ -122,3 +123,44 @@ def mark_shown(paths, session_id, gate, ids):
 def reset_shown(paths, session_id, gate):
     """After compaction the conversation no longer holds the rules: show them again."""
     return update_session(paths, session_id, gate, lambda data: data.update(shown=[]))
+
+
+# ---------------------------------------------------------------- breach counters (job 6)
+
+def _breaches_path(paths):
+    return os.path.join(paths.local, "breaches.json")
+
+
+def breaches(paths):
+    try:
+        with open(_breaches_path(paths), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def add_breach(paths, rule_id, gate):
+    """Count one breach of a shown rule; returns the new count. Per person, never committed."""
+    path = _breaches_path(paths)
+    with store.lock(paths, path):
+        data = breaches(paths)
+        entry = data.setdefault(rule_id, {"count": 0})
+        entry["count"] = int(entry.get("count", 0)) + 1
+        entry["last"] = store.now()
+        store.write_text(paths, path, json.dumps(data, indent=2) + "\n", gate)
+    return entry["count"]
+
+
+def note_overridden(paths, session_id, gate, rule_id):
+    """True the first time a rule is overridden in the current turn (record history once)."""
+    first = []
+
+    def change(data):
+        turn = data.setdefault("turn", {})
+        done = turn.setdefault("overridden", [])
+        if rule_id not in done:
+            done.append(rule_id)
+            first.append(True)
+    update_session(paths, session_id, gate, change)
+    return bool(first)

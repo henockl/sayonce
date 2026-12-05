@@ -123,6 +123,32 @@ All five accepted; the approach document is updated to match (sections 1, 3, 5, 
   stale with a rename hint from git history; it is never deleted. Package scripts, make targets
   and symbols wait for P2: each needs its own parsing, and a wrong stale flag is noise.
 
+### Phase 5 decisions (2026-12-05)
+
+- **Pause before breach.** An attempt on a checked rule not yet shown this session gets the job 3
+  pause and counts nothing; only an attempt after the rule was shown is a breach. A breach then
+  always means "seen and done anyway". Alternative rejected: counting every attempt, which would
+  escalate partly on ignorance.
+- **Counters local, escalation shared.** Breach counts live in `local/breaches.json` (per person,
+  never committed). When a rule escalates, `check.escalated` and an `escalated` history entry go
+  into the committed record, so the block holds for the team and shows in review. Alternative
+  rejected: per-person escalation, where every teammate's Claude must break it twice.
+- **`enforce.py`.** A new module for checks, the ladder and overrides, shared by the hooks and the
+  CLI's `block`; `match.py` stays pure matching.
+- **Minimal user override in Phase 5 (not 7a).** Override wording ("anyway", "this time",
+  "ignore the rule", "override") marks the turn; a rule id in the prompt marks that rule. A matching
+  attempt in that turn is allowed even if blocked, recorded in the rule's history as `overridden`
+  by the user, with no counter. Every deny reason says the user can override by saying so. Reason:
+  without it, a user's own exception moves the rule toward a block. "I told you" cues stay in 7a.
+  For the scripted scenario the first breach is written into the setup; unit tests cover the ladder.
+- **Found while building.** The ladder's output quotes the matched command or path, so the deny
+  reason and context go through the secret gate like everything else (a test caught a token
+  echoed back). Check patterns are best written as a word prefix (`npm test`, which also matches
+  `npm test -- --watch`); `npm test*` also matches `npm testing`. The skill says so.
+- **Scenario 6 note.** With the rule always on, Claude followed it without trying `npm test`
+  (nothing counted); a prompt asking for `npm test` explicitly produced the deny, and Claude
+  ran `make check` without asking (U26 holds again).
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the

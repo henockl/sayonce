@@ -96,7 +96,7 @@ class TurnRecordTest(ProjectCase):
     def test_no_prompt_text_in_session_files(self):
         state.start_turn(self.paths, "s-1", self.g, True)
         data = state.load_session(self.paths, "s-1")
-        self.assertEqual(set(data["turn"]), {"started", "flagged", "recorded"})
+        self.assertEqual(set(data["turn"]), {"started", "flagged", "recorded", "override", "override_ids", "overridden"})
 
 
 class ShownTest(ProjectCase):

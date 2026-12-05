@@ -27,7 +27,7 @@ a plain call runs without a permission prompt, and errors are reported anyway.
 ```
 sayonce remember --text "<the rule, as an instruction>" --why "<the user's reason>" \
   --quote "<the user's exact words>" [--path GLOB]... [--ends TYPE:VALUE --ends-text "..."] \
-  [--instead "..."] [--kind decision|rule|constraint]
+  [--instead "..."] [--check-command PAT | --check-path GLOB] [--block] [--kind decision|rule|constraint]
 ```
 
 - `--text`: one sentence, as an instruction: "Use pnpm, not npm."
@@ -41,6 +41,14 @@ sayonce remember --text "<the rule, as an instruction>" --why "<the user's reaso
   say it. Never the forbidden thing itself:
   for "use pnpm, not npm" there is no `--instead`; for "don't edit src/gen, change the
   schema" it is `--instead "change schema/*.graphql and run codegen"`.
+
+- `--check-command` / `--check-path`: when the rule forbids a command or editing some files, so
+  sayonce can stop it if it keeps being broken: `--check-command "npm test"` (matches
+  `npm test` and `npm test -- --watch`, also inside chained commands; add `*` only to match
+  more, since `npm test*` also matches `npm testing`), `--check-path "src/gen/**"`. Without a
+  check a rule is never blocked.
+- `--block`: only when the user explicitly asks for a block ("block that", "never let it run
+  X"). Otherwise the check blocks from the 2nd time the rule is broken.
 
 Never put a secret value (a key, token, password or `.env` value) in any field; describe it
 instead ("the staging API key").
@@ -58,6 +66,11 @@ A kept rule is similar or opposite; nothing was written. The output lists the ru
 If the user's new statement plainly reverses the old rule, supersede it and tell them. Otherwise
 show them the rules and ask which they want.
 
-## 4. Tell the user
+## 4. To block an existing rule
+
+When the user asks to block a rule that is already kept: `sayonce block ID` (escalates its
+check), or `sayonce block ID --check-command PAT` if it has none.
+
+## 5. Tell the user
 
 One line: what was recorded and where, e.g. "Recorded sy-4: use pnpm, not npm (everywhere)."

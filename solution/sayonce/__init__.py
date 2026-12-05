@@ -26,6 +26,8 @@ MAX_INJECT_CHARS = 2000
 SESSION_RETENTION_DAYS = 7
 KNOWN_VALUE_MIN = 6
 PLACEHOLDER = "[secret removed]"
+EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
+BREACH_THRESHOLD = 2              # from the 2nd breach of a shown rule, deny (job 6)
 MARKER_MAX_AGE_SECONDS = 60      # a write marker counts only if its history entry is this fresh
 
 # Overlap check (job 5): Jaccard word overlap, lower bar for opposite directions.

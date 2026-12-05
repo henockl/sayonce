@@ -1,0 +1,118 @@
+"""Job 6: a written rule that keeps getting broken is blocked (approach job 6, 7.2 `check`, 7.4).
+
+For one tool call, `judge` finds the live rules whose check matches it and puts each on the
+ladder:
+- its end condition is met            -> the rule ends here; nothing is counted or blocked
+- the user overrode it for this turn  -> allowed, history `overridden`, no counter
+- not yet shown this session          -> the job 3 pause (context, never a breach)
+- shown, below the threshold          -> breach counted, reminder as context
+- shown, at the threshold or blocked  -> breach counted, deny; escalation recorded once
+
+Counters are per person in local/ (state.py); escalation goes into the committed record.
+"""
+
+from . import BREACH_THRESHOLD, EDIT_TOOLS, conditions, match, project, render, state, store
+
+OVERRIDE_NOTE = 'The user can override this by saying so (for example "run it anyway").'
+
+
+def _live_checked(rules):
+    return [r for r in rules if r.get("status") in ("active", "stale") and r.get("check")]
+
+
+def matches(rules, tool_name, tool_input, root):
+    """[(rule, where)] for every live rule whose check matches this tool call."""
+    found = []
+    check_rules = _live_checked(rules)
+    if not check_rules:
+        return found
+    if tool_name == "Bash":
+        command = (tool_input or {}).get("command")
+        if not isinstance(command, str):
+            return found
+        parts = match.split_command(command)
+        for r in check_rules:
+            if r["check"].get("kind") != "command":
+                continue
+            part = next((p for p in parts if match.command_match(r["check"]["pattern"], p)), None)
+            if part is not None:
+                found.append((r, "`%s`" % part))
+    elif tool_name in EDIT_TOOLS:
+        target = (tool_input or {}).get("file_path") or (tool_input or {}).get("notebook_path")
+        rel_path = project.rel(target, root) if target else None
+        if not rel_path:
+            return found
+        for r in check_rules:
+            if r["check"].get("kind") == "path" and match.glob_match(r["check"]["pattern"], rel_path):
+                found.append((r, "`%s`" % rel_path))
+    return found
+
+
+def _body(rec):
+    """The rule as one line without its (who, date, id) tail."""
+    return render.rule_line(rec)[2:].rsplit(" (", 1)[0]
+
+
+def _turn(paths, sid):
+    return (state.load_session(paths, sid).get("turn") or {}) if sid else {}
+
+
+def judge(paths, gate, sid, tool_name, tool_input, who=None):
+    """The ladder for one call. Returns a dict of lists: deny, pause, remind, overridden,
+    ended (rule ids), escalated (rule ids announced now) and `handled` (every rule id seen)."""
+    out = {"deny": [], "pause": [], "remind": [], "overridden": [], "ended": [], "escalated": [],
+           "handled": []}
+    found = matches(store.load_rules(paths), tool_name, tool_input, paths.root)
+    if not found:
+        return out
+    shown = state.shown(paths, sid) if sid else set()
+    turn = _turn(paths, sid)
+    for rec, where in found:
+        out["handled"].append(rec["id"])
+        # The end condition is re-checked before anything is counted or denied.
+        verdict = conditions.evaluate(paths.root, rec)
+        if verdict["outcome"] == "met":
+            if store.auto_end(paths, rec["id"], verdict["reason"], gate):
+                render.render_all(paths, gate)
+            out["ended"].append((rec, verdict["reason"]))
+            continue
+        if turn.get("override") or rec["id"] in (turn.get("override_ids") or []):
+            if sid and state.note_overridden(paths, sid, gate, rec["id"]):
+                store.record_override(paths, rec["id"], gate, who or project.git_user_name(paths.root), sid)
+            if sid:
+                state.mark_shown(paths, sid, gate, [rec["id"]])
+            out["overridden"].append((rec, where))
+            continue
+        always = (rec.get("scope") or {}).get("always")
+        if not always and rec["id"] not in shown:
+            out["pause"].append((rec, where))
+            continue
+        count = state.add_breach(paths, rec["id"], gate)
+        escalated = bool(rec["check"].get("escalated"))
+        if escalated or count >= BREACH_THRESHOLD:
+            if not escalated and store.escalate(paths, rec["id"], count, gate):
+                out["escalated"].append(rec["id"])
+                render.render_all(paths, gate)
+            out["deny"].append((rec, where, count))
+        else:
+            out["remind"].append((rec, where, count))
+    return out
+
+
+def deny_line(rec, where, count):
+    times = "once" if count == 1 else "%d times" % count
+    return ("- blocked by a project rule (%s) for %s: %s It has been broken %s. If the rule no "
+            "longer applies, ask the user, then `sayonce end %s --because \"...\"`."
+            % (rec["id"], where, _body(rec), times, rec["id"]))
+
+
+def remind_line(rec, where, count):
+    left = BREACH_THRESHOLD - count
+    later = "next time" if left <= 1 else "after %d more times" % left
+    return ("sayonce: this goes against a project rule (%s) for %s: %s It was not blocked this "
+            "time; %s it will be. %s" % (rec["id"], where, _body(rec), later, OVERRIDE_NOTE))
+
+
+def override_line(rec, where):
+    return ("sayonce: allowed by the user's override for this turn, though it goes against a "
+            "project rule (%s) for %s: %s" % (rec["id"], where, _body(rec)))

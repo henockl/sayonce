@@ -177,3 +177,37 @@ class CheckAndEndsCliTest(ProjectCase):
     def test_check_is_allowed_as_a_plain_call(self):
         out, data = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sayonce check"}})
         self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")
+
+
+class CheckFlagsCliTest(ProjectCase):
+    def test_flags_and_show(self):
+        out = self.cli("remember", "--text", "No npm test", "--why", "make", "--check-command", "Bash(npm  test)", "--json")
+        self.assertEqual(json.loads(out.stdout)["rule"]["check"],
+                         {"kind": "command", "pattern": "npm test", "escalated": False})
+        shown = self.cli("show", "sy-1").stdout
+        self.assertIn("check: command npm test; not blocked yet; broken 0 times here", shown)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--block").returncode, 2)
+        self.assertEqual(self.cli("remember", "--text", "a", "--why", "b", "--check-command", "x",
+                                  "--check-path", "y").returncode, 2)
+
+    def test_block_command(self):
+        self.remember("No npm test", "make")
+        self.assertEqual(self.cli("block", "sy-1").returncode, 2)  # no check yet
+        out = self.cli("block", "sy-1", "--check-command", "npm test")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.splitlines()[0], "sayonce: blocked sy-1")
+        rec = json.loads(self.cli("show", "sy-1", "--json").stdout)
+        self.assertTrue(rec["check"]["escalated"])
+        self.assertEqual(rec["history"][-1]["event"], "escalated")
+        self.assertIn("(Blocked.)", self.read(".claude/rules/sayonce.md"))
+        self.cli("end", "sy-1", "--because", "done")
+        self.assertEqual(self.cli("block", "sy-1").returncode, 2)  # ended rules refuse
+
+    def test_merge_keeps_check(self):
+        self.remember("No npm test", "make", "--check-command", "npm test", "--block")
+        self.remember("Never run npm test", "make sets up the db", "--merge", "sy-1")
+        self.assertEqual(json.loads(self.cli("show", "sy-1", "--json").stdout)["check"]["pattern"], "npm test")
+
+    def test_block_is_a_plain_call(self):
+        out, data = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sayonce block sy-1"}})
+        self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "allow")

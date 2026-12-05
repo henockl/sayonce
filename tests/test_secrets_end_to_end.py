@@ -91,3 +91,20 @@ class SecretsEndToEndTest(ProjectCase):
         out, data = self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
         check = self.cli("check")
         self.assert_no_trace([fragment], out.stdout + check.stdout + check.stderr)
+
+    def test_phase_5_paths(self):
+        canary_text, fragment = canaries()[0][1], canaries()[0][2]
+        self.git_init()
+        self.cli("remember", "--text", "Never run the deploy tool by hand at all", "--why", "it is fragile",
+                 "--check-command", "deploy %s" % canary_text, "--distinct")
+        self.cli("remember", "--text", "Never run npm test in this project", "--why", "make sets things up",
+                 "--check-command", "npm test", "--block", "--distinct")
+        self.cli("block", "sy-1", "--check-command", "deploy --key %s" % canary_text)
+        outs = []
+        for prompt in ("run it anyway with %s" % canary_text, "go"):
+            self.hook("UserPromptSubmit", {"session_id": "s-1", "prompt": prompt})
+            for command in ("npm test --token %s" % canary_text, "deploy --key %s" % canary_text):
+                out, _ = self.hook("PreToolUse", {"session_id": "s-1", "tool_name": "Bash",
+                                                  "tool_input": {"command": command}})
+                outs.append(out.stdout)
+        self.assert_no_trace([fragment], "\n".join(outs))

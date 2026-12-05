@@ -90,11 +90,23 @@ def sentence_kinds(sentence):
     return []
 
 
+# A user override for this turn (job 6, Phase 5): the user lets a blocked rule be broken once.
+_OVERRIDE = re.compile(r"\banyway\b|\bthis time\b|\bignore (?:the|that|this) rule\b|\boverrid(?:e|ing)\b", re.I)
+_RULE_ID = re.compile(r"\bsy-\d+\b")
+
+
 def detect(prompt):
-    """{'flagged': bool, 'kinds': [...]} for a user prompt."""
-    if not isinstance(prompt, str) or not prompt.strip() or prompt.lstrip().startswith("/"):
-        return {"flagged": False, "kinds": []}
+    """{'flagged', 'kinds', 'override', 'override_ids'} for a user prompt. Nothing of the text
+    itself is returned except rule ids."""
+    empty = {"flagged": False, "kinds": [], "override": False, "override_ids": []}
+    if not isinstance(prompt, str) or not prompt.strip():
+        return empty
+    head = prompt[:PROMPT_LIMIT]
+    override = bool(_OVERRIDE.search(head))
+    ids = sorted(set(_RULE_ID.findall(head)))
+    if prompt.lstrip().startswith("/"):
+        return dict(empty, override=override, override_ids=ids)
     kinds = set()
     for sentence in _sentences(prompt):
         kinds.update(sentence_kinds(sentence))
-    return {"flagged": "decision" in kinds, "kinds": sorted(kinds)}
+    return {"flagged": "decision" in kinds, "kinds": sorted(kinds), "override": override, "override_ids": ids}

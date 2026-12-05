@@ -364,6 +364,7 @@ def build_rule(fields, gate, who, session):
         raise UsageError("--always can't be combined with --path, --command or --keyword")
     always = not (paths_ or commands or keywords)
     instead = _limit("instead", fields.get("instead"), required=False) or None
+    check = fields.get("check")
     ends = parse_ends(fields.get("ends"), fields.get("ends_text"))
     if ends and fields.get("ends_base") and ends["type"] == "branch_merged":
         ends["base"] = fields["ends_base"]
@@ -396,7 +397,8 @@ def build_rule(fields, gate, who, session):
                   "commands": [c(x) for x in commands], "keywords": [c(k) for k in keywords]},
         "ends": ends,
         "anchors": [c(a.strip()) for a in fields.get("anchors") or [] if a.strip()],
-        "check": None,
+        "check": {"kind": check["kind"], "pattern": c(check["pattern"]),
+                  "escalated": bool(check.get("escalated"))} if check else None,
         "instead": c(instead) if instead else None,
         "status": "active",
         "history": [entry],
@@ -472,7 +474,7 @@ def add_rule(paths, fields, gate, who, session, supersedes=(), distinct_from=())
 
 
 SCOPE_FIELDS = ("always", "paths", "commands", "keywords")
-KEPT_UNLESS_GIVEN = ("kind", "ends", "anchors", "instead")
+KEPT_UNLESS_GIVEN = ("kind", "ends", "anchors", "instead", "check")
 
 
 def merge_rule(paths, rule_id, fields, gate, who, session):
@@ -552,6 +554,72 @@ def restore(paths, rule_id, gate):
     rec["status"] = "active"
     rec.setdefault("history", []).append({"at": now(), "event": "restored", "by": "sayonce"})
     save_rule(paths, rec, gate, "restored", prev)
+    return rec
+
+
+def check_from(root, command=None, path=None, block=False):
+    """A rule's check (approach 7.2): a command pattern or a path glob; None if neither."""
+    if command and path:
+        raise UsageError("a rule has one check: --check-command or --check-path, not both")
+    if command:
+        pattern = " ".join(command.split())
+        if pattern.startswith("Bash(") and pattern.endswith(")"):
+            pattern = pattern[5:-1].strip()
+        if not pattern:
+            raise UsageError("--check-command needs a pattern")
+        return {"kind": "command", "pattern": pattern, "escalated": bool(block)}
+    if path:
+        forms = normalise_paths(root, [path])
+        pattern = forms[0] if len(forms) == 1 else "{%s}" % ",".join(forms)
+        return {"kind": "path", "pattern": pattern, "escalated": bool(block)}
+    if block:
+        raise UsageError("--block needs --check-command or --check-path")
+    return None
+
+
+def set_check(paths, rule_id, check, gate, who, session, reason="asked by the user"):
+    """`sayonce block`: add a check, or escalate the existing one (job 6)."""
+    rec = active_rule(paths, rule_id)
+    prev = _copy(rec)
+    if check:
+        rec["check"] = {"kind": check["kind"], "pattern": gate.clean(check["pattern"]), "escalated": True}
+    elif rec.get("check"):
+        rec["check"]["escalated"] = True
+    else:
+        raise UsageError("%s has no check yet: give --check-command or --check-path" % rule_id)
+    entry = {"at": now(), "event": "escalated", "by": gate.clean(who or "user"), "reason": reason}
+    if session:
+        entry["session"] = session
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "escalated", prev)
+    return rec
+
+
+def escalate(paths, rule_id, count, gate):
+    """The ladder's own escalation: once, recorded in the committed rule (Phase 5, Q2)."""
+    with lock(paths, os.path.join(paths.rules, rule_id + ".json")):
+        rec = get_rule(paths, rule_id)
+        if not rec or not rec.get("check") or rec["check"].get("escalated"):
+            return None
+        prev = _copy(rec)
+        rec["check"]["escalated"] = True
+        rec.setdefault("history", []).append(
+            {"at": now(), "event": "escalated", "by": "sayonce", "after": count})
+        save_rule(paths, rec, gate, "escalated", prev)
+        return rec
+
+
+def record_override(paths, rule_id, gate, who, session):
+    """A user override let a matching attempt through: history, not a breach."""
+    rec = get_rule(paths, rule_id)
+    if not rec:
+        return None
+    prev = _copy(rec)
+    entry = {"at": now(), "event": "overridden", "by": gate.clean(who or "user")}
+    if session:
+        entry["session"] = session
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "overridden", prev)
     return rec
 
 
