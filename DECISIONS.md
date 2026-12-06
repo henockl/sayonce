@@ -550,5 +550,14 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
 
 ### Still open
 
+- **The Stop hook nudges after a refused `remember`** (found in the post-9d check, 2026-12-06;
+  in the code since Phase 7a). When `sayonce remember` is refused (overlap, exit 3; secret,
+  exit 4), nothing is marked as handled for the turn, so the Stop hook tells Claude to record the
+  decision. In scenario 5 (CLAUDE.md edit rejected), Claude had already asked "Which should
+  stand?". The nudge made it write one more message, and an interactive user also sees a "stop
+  hook problem" notice. The outcome was still right: nothing recorded, CLAUDE.md unchanged.
+  Proposed fix (needs the user's go-ahead): an exit-3 or exit-4 `remember` marks the turn as
+  handled, plus a test.
+
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the
   interactive check in `../sayonce-probe-projects/p2`. None of them blocks Phase 1.
