@@ -23,10 +23,17 @@ decide *when* something needs attention, and a small engine does the bookkeeping
 
 ## Install
 
-In Claude Code:
+From a terminal:
 
 ```
-/plugin install sayonce --marketplace henockl/sayonce
+claude plugin install sayonce --marketplace henockl/sayonce
+```
+
+or inside Claude Code:
+
+```
+/plugin marketplace add henockl/sayonce
+/plugin install sayonce@sayonce
 ```
 
 You need `python3` (3.9 or later) on your PATH; nothing else to install or configure. Start a new

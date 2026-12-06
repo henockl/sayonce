@@ -349,6 +349,15 @@ Accepted by the user after review (2026-12-05).
   `npm run build` → `make test` doesn't. The Phase 6 pairing set still passes with no new false
   pairs. Headless: scenario 4 7/7; demo moment 4 passed by both routes (`MOCK_PAYMENTS=1` twice,
   `make e2e` once: learned with a check, and session B went straight to `make e2e`).
+- **Clean install from GitHub works; the README's install line was corrected.**
+  `claude plugin install sayonce --marketplace henockl/sayonce` (from a terminal) installs 1.0.0,
+  byte-for-byte the pushed `solution/`. `--marketplace` belongs to the terminal command; inside a
+  session the documented route is `/plugin marketplace add henockl/sayonce` then
+  `/plugin install sayonce@sayonce`, so the README now gives both (`/plugin` can't run headless,
+  so the in-session form wasn't run here). Installed at local scope on fresh Pebble Shops, with
+  no `--plugin-dir`, all six demo moments pass (moment 4 rerun once after a false alarm in the
+  rehearsal's own check, which matched `ECONNREFUSED` in `cat scripts/e2e.js` output: it now looks
+  for the error line itself; the failing command had not run).
 
 ### Still open
 
