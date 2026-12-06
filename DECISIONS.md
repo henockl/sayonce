@@ -14,6 +14,8 @@ This file records what was tested and decided while building, in phase order.
   failures, Stop, session-only rules, "I told you", content checks, the secret audit
 - [Phase 7b](#phase-7b-decisions-2026-12-05): your own instruction files, undo, review (job 5)
 - [Phase 8](#phase-8-decisions-2026-12-05): hand-in
+- [Phase 9](#phase-9-decisions-2026-12-06): extensions (retire unused rules, project checks, `/sayonce:why`,
+  `sayonce changes`)
 
 Phases 1 and 2 (store, CLI, capture, overlap) were built to the plan as written; their choices are
 in the approach and the code.
@@ -37,7 +39,7 @@ used `claude -p`; the behaviour tests (U6, U26) used the default model, the rest
 | U11 | Hook cost | **Holds** | About 22 ms per call (Python start-up included) on both Pythons, with the probe's small workload. | Leaves ~125 ms for the engine. **Phase 8, 200 rules (`dev/bench`):** worst p95 90 ms (SessionStart, once a session); every per-call hook 41–55 ms p95, of which ~17 ms is Python start-up; Python 3.9.6 and 3.14.7. |
 | U15 | Two sessions in one project don't corrupt the store | **Holds** (Phase 8) | `dev/concurrency`: two processes recording, ending, superseding, merging, undoing and firing hooks: 1,127 operations in 30 s (Python 3.14.7) and 2,493 in 60 s (3.9.6). No crash; every file parses; ids unique; each record in the folder its status says; renders match the ledger; no temporary or lock file left. | One file per rule, atomic rename and per-file locks are enough. |
 | U13 | Hook/CLI writes under `.claude/` cause no prompts or `ConfigChange` | **Holds; new finding** | No `ConfigChange` events and no prompts when a hook or the CLI process wrote under `.claude/`. But a Bash command that itself names a `.claude/` path (Claude writing the file with a heredoc) was held for approval even with Bash allowed. The CLAUDE.md diff prompt needs the interactive check. | All writes under `.claude/` go through the CLI or hooks, never through Claude-written shell commands. Skills must say so. |
-| U19 | Skill frontmatter for user-invoked skills | **Holds** (read the skills page) | `disable-model-invocation: true` = only the user can run it (and its description leaves Claude's context); `user-invocable: false` = only Claude. Skills also accept `paths`, `allowed-tools`, `argument-hint`, `$ARGUMENTS`, and `${CLAUDE_SESSION_ID}`, `${CLAUDE_PLUGIN_ROOT}` substitution. Plugin skills are `/sayonce:<name>`. | `remember`: invocable by both; `review`, `tidy`: `disable-model-invocation: true`. |
+| U19 | Skill frontmatter for user-invoked skills | **Holds** (read the skills page) | `disable-model-invocation: true` = only the user can run it (and its description leaves Claude's context); `user-invocable: false` = only Claude. Skills also accept `paths`, `allowed-tools`, `argument-hint`, `$ARGUMENTS`, and `${CLAUDE_SESSION_ID}`, `${CLAUDE_PLUGIN_ROOT}` substitution. Plugin skills are `/sayonce:<name>`. | `remember`: invocable by both; `review`: `disable-model-invocation: true`. (`tidy` was planned with the same setting; it wasn't built, see Phase 7b.) |
 | U20 | Trust dialog on a fresh project | Pending | Interactive check. | |
 | U24 | `bin/` is on the Bash PATH under `--plugin-dir` | **Holds** | Claude ran `sayonce-probe-cli` by name. | Still inject the absolute path as a fallback. |
 | U25 | The project's `.claude/rules/` load under try-plugin's flags | **Holds** | `always.md` loaded at `session_start`; `scoped.md` on a matching read. | The render strategy (S3) stands. |
@@ -358,6 +360,67 @@ Accepted by the user after review (2026-12-05).
   no `--plugin-dir`, all six demo moments pass (moment 4 rerun once after a false alarm in the
   rehearsal's own check, which matched `ECONNREFUSED` in `cat scripts/e2e.js` output: it now looks
   for the error line itself; the failing command had not run).
+- **The README's Extensions section overclaimed (user's review).** It listed "instructions backed
+  by a check" and "retiring instructions" as the brief's extensions, but sayonce's checks only
+  guard Claude's tool calls (nothing is added to the project), and rules end only by their end
+  conditions (job 2), with no usage counting. The section now says what is built and lists what
+  isn't: retiring unused rules, project checks, replay. The first three are planned as Phases
+  9a–9d (with `/sayonce:why` and `sayonce changes`); replay is left for later (user's decision).
+
+### Phase 9 decisions (2026-12-06)
+
+The order is 9a to 9d, one phase each; replay comes later (user's decisions). Plan:
+`sayonce-phase-9.md`.
+
+- **Q1 (9a), always-on rules.** These are in context every session, so being delivered doesn't
+  count. One counts as seen only when a prompt or tool call uses a path or command it names. A
+  rule that names neither (e.g. "dates are ISO 8601") is never suggested for ending.
+- **Wording (9a).** Suggestions say "not seen in your last 10 sessions": the counts are per
+  person, but ending a rule ends it for the whole team.
+- **Q2 (9b), skill name.** `/sayonce:project-check`, user-invoked.
+- **Q3 (9b), two checks.**
+  - sayonce's own check stays when a project check is added: it stops Claude before it acts,
+    and the project check catches people and CI.
+  - When a rule with a project check ends, the notice names the linked file, and Claude proposes
+    removing that check as a diff you accept.
+- **Verification (9b).** Claude shows the check failing on a planted violation, removes the
+  violation, and confirms the working tree is back to how it was before finishing.
+- **Q4 (9c).** `/sayonce:why` can be invoked by the user and by Claude.
+- **Q5 (9d).** `sayonce changes` compares committed HEAD by default (`--worktree` includes
+  uncommitted changes). If uncommitted rule changes exist, the output ends with a one-line note
+  that they weren't included.
+- **Q6 (9d).** No skill for `changes`: the CLI plus a mention in the README.
+- **9a Q1, how often the notice repeats.** It's shown when a rule first becomes eligible, then
+  again only after another 10 sessions; `review` always lists eligible rules.
+- **9a Q2, "named" uses.** Every rule, scoped and learned rules included, is seen when a path or
+  command it names is used. So a working lesson (Claude goes straight to `make e2e`) isn't taken
+  for an unused one.
+- **9a Q3, `keep` is local.** It's per person, with no history in the committed rule.
+
+### Phase 9a: found while building
+
+- **"Not seen in your last 10 sessions" counts finished sessions.** The current session may
+  still use the rule, so it doesn't count. A rule met for the first time in session N has
+  `first = N − 1` (the sessions finished before it). `keep` in session N suggests it again
+  from session N + 11, and a notice shown in session N repeats from N + 11. So 10 full sessions
+  pass silently each time.
+- **Commands in a rule's wording** come from backticks, or from a known tool word followed by up
+  to two words, stopping at prose words ("not", "with", "sure", "each", "over"…). A bare word
+  counts alone only for package managers (`pnpm`, `npm`, `uv`…), and `git` only with a real
+  subcommand. So "make sure…", "make each one…" and "git over email" name nothing.
+- **A named path is used** when an edit target, a word of a Bash command or a word of the
+  prompt is that path or lies under it (`cat src/api/v2/users.js` uses `src/api`).
+- **Writes stay bounded:** each rule's use of each kind is recorded once per session.
+  `usage.json` is written only for a new one, and a counting error is logged and never blocks
+  a hook.
+- **Results:**
+  - 295 tests pass on Python 3.9.6 and 3.14.7;
+  - `dev/bench`: worst p95 94.9 ms with 200 rules (was 90; budget about 150), and the other
+    hooks take 44–60 ms;
+  - headless (`m9a.py`, ten past sessions simulated through the hooks, then real sessions):
+    Claude raised only the unused rule, said ending it is team-wide, asked "end or keep", and
+    did what the answer said (ended it; or `sayonce keep`, after which the next session had no
+    notice).
 
 ### Still open
 

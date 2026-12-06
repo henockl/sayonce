@@ -13,7 +13,7 @@ Counters are per person in local/ (state.py); escalation goes into the committed
 
 import os
 
-from . import BREACH_THRESHOLD, EDIT_TOOLS, OVERLAP_SIMILAR, conditions, cues, match, project, render, state, store
+from . import BREACH_THRESHOLD, EDIT_TOOLS, OVERLAP_SIMILAR, conditions, cues, match, project, render, state, store, usage
 
 OVERRIDE_NOTE = 'The user can override this by saying so (for example "run it anyway").'
 
@@ -102,6 +102,7 @@ def judge(paths, gate, sid, tool_name, tool_input, who=None):
     shown = state.shown(paths, sid) if sid else set()
     turn = _turn(paths, sid)
     state.mark_matched(paths, sid, gate, [r["id"] for r, _ in found])
+    usage.note(paths, gate, sid, [r for r, _ in found], "matched")
     for rec, where in found:
         out["handled"].append(rec["id"])
         # The end condition is re-checked before anything is counted or denied.
@@ -116,6 +117,7 @@ def judge(paths, gate, sid, tool_name, tool_input, who=None):
                 store.record_override(paths, rec["id"], gate, who or project.git_user_name(paths.root), sid)
             if sid:
                 state.mark_shown(paths, sid, gate, [rec["id"]])
+                usage.note(paths, gate, sid, [rec], "overridden")
             out["overridden"].append((rec, where))
             continue
         always = (rec.get("scope") or {}).get("always")
@@ -123,6 +125,7 @@ def judge(paths, gate, sid, tool_name, tool_input, who=None):
             out["pause"].append((rec, where))
             continue
         count = state.add_breach(paths, rec["id"], gate)
+        usage.note(paths, gate, sid, [rec], "breached")
         escalated = bool(rec["check"].get("escalated"))
         if escalated or count >= BREACH_THRESHOLD:
             if not escalated and store.escalate(paths, rec["id"], count, gate):

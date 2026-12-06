@@ -9,9 +9,9 @@ import argparse
 import json
 import sys
 
-from . import EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, VERSION
+from . import EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, UNUSED_AFTER_SESSIONS, VERSION
 from . import GIT_END_TYPES
-from . import conditions, instructions, match, project, render, state, store
+from . import conditions, instructions, match, project, render, state, store, usage
 from .redact import Gate, SecretRefused
 
 
@@ -124,8 +124,22 @@ def _short(rec):
 
 
 # Which session-start notices are kept first when they don't all fit (lower = kept first).
-# The user's order: secrets, ended rules, blocks, path flags; then everything else.
-NOTICE_SECRET, NOTICE_ENDED, NOTICE_BLOCK, NOTICE_PATH, NOTICE_SESSION, NOTICE_OTHER, NOTICE_BUDGET = range(7)
+# The user's order: secrets, ended rules, blocks, path flags; then everything else, with the
+# rules not seen lately (9a) after the other notices and before budgets.
+(NOTICE_SECRET, NOTICE_ENDED, NOTICE_BLOCK, NOTICE_PATH, NOTICE_SESSION, NOTICE_OTHER, NOTICE_UNUSED,
+ NOTICE_BUDGET) = range(8)
+UNUSED_NOTICE_MAX = 5
+
+
+def unused_notice(recs):
+    """One line on rules not seen in this person's last N sessions (9a): Claude asks, nothing ends."""
+    named = ", ".join("%s %s" % (r["id"], _short(r)) for r in recs[:UNUSED_NOTICE_MAX])
+    if len(recs) > UNUSED_NOTICE_MAX:
+        named += ", and %d more: `sayonce review`" % (len(recs) - UNUSED_NOTICE_MAX)
+    return ("Not seen in your last %d sessions: %s. Ending a rule ends it for the whole team. Ask the user "
+            "whether to end each (`sayonce end ID --because \"not seen in %d sessions\"`) or keep it "
+            "(`sayonce keep ID`); don't end one without their answer."
+            % (UNUSED_AFTER_SESSIONS, named, UNUSED_AFTER_SESSIONS))
 
 
 def notices(report):
@@ -327,7 +341,13 @@ def review_report(paths, sid=None):
                        and (counts.get(r["id"]) or {}).get("count", 0) == BREACH_THRESHOLD - 1],
         "waiting_for_a_person": [],
         "session_only": state.session_rules(paths, sid),
+        "not_seen": [],
     }
+    data = usage.load(paths)
+    for r, entry, idle in usage.not_seen(paths, rules, data):
+        report["not_seen"].append({"id": r["id"], "text": r["text"], "idle_sessions": idle,
+                                   "uses": {h: int(entry.get(h) or 0) for h in usage.HOWS},
+                                   "summary": usage.describe(entry, data["sessions"])})
     for i, r in enumerate(live):
         for f in match.overlaps(r, live[i + 1:]):
             report["overlaps"].append({"a": r["id"], "b": f["rule"]["id"], "relation": f["relation"]})
@@ -360,7 +380,28 @@ def cmd_review(args, paths, gate):
         out.append("waiting for a person: %s (until %s)" % (r["id"], r["until"]))
     for r in report["session_only"]:
         out.append("this session only: %s %s" % (r["id"], r["text"]))
+    for r in report["not_seen"]:
+        out.append("not seen in your last %d sessions: %s %s (%s; ending it ends it for the whole team: "
+                   "`sayonce end %s --because ...`, or `sayonce keep %s`)" % (
+                       UNUSED_AFTER_SESSIONS, r["id"], r["text"], r["summary"], r["id"], r["id"]))
     print(gate.scrub("\n".join(out or ["sayonce: nothing to review"]))[0])
+    return EXIT_OK
+
+
+def cmd_keep(args, paths, gate):
+    """Keep a rule that wasn't seen lately (9a): not suggested again for N of your sessions.
+    Local to you: no history in the committed rule (9a Q3)."""
+    rec = store.get_rule(paths, args.id)
+    if not rec or rec.get("status") not in ("active", "stale"):
+        raise store.UsageError("%s is not a kept rule (see `sayonce list`)" % args.id)
+    state.ensure(paths, gate)
+    usage.keep(paths, gate, rec["id"])
+    line = ("sayonce: %s stays; it won't be suggested for ending for another %d of your sessions"
+            % (rec["id"], UNUSED_AFTER_SESSIONS))
+    if args.json:
+        print(json.dumps({"id": rec["id"], "kept": True}))
+    else:
+        _print(line)
     return EXIT_OK
 
 
@@ -468,6 +509,11 @@ def build_parser():
     d.add_argument("--file", required=True)
     d.add_argument("--path", required=True)
     d.set_defaults(func=cmd_dismiss)
+
+    k = sub.add_parser("keep", help="keep a rule suggested as not seen lately (yours only)")
+    k.add_argument("id")
+    k.add_argument("--json", action="store_true")
+    k.set_defaults(func=cmd_keep)
 
     rv = sub.add_parser("review", help="what needs attention: stale, overlaps, budgets, near blocks")
     rv.add_argument("--json", action="store_true")

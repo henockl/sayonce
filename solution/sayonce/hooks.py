@@ -12,7 +12,7 @@ import sys
 import time
 
 from . import EDIT_TOOLS, MARKER_MAX_AGE_SECONDS, MAX_INJECT_CHARS, ROOT_VAR, SESSION_VARS
-from . import conditions, cues, enforce, failures, instructions, match, project, render, state, store
+from . import conditions, cues, enforce, failures, instructions, match, project, render, state, store, usage
 from .redact import Gate, SecretRefused
 
 
@@ -110,6 +110,14 @@ def session_start(data, ctx):
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
     from . import cli as C
     items = C.notice_items(report) if report else []
+    unused = []
+    try:
+        if usage.count_session(paths, gate, sid, rules):
+            unused = usage.to_suggest(paths, gate, rules)
+    except Exception as exc:
+        state.log_error(paths, gate, "SessionStart.usage", exc)
+    if unused:
+        items.append((C.NOTICE_UNUSED, C.unused_notice(unused)))
     if sid and data.get("source") == "compact":
         for r in state.session_rules(paths, sid):
             items.append((C.NOTICE_SESSION, "For this session only (%s): %s Why: %s" % (
@@ -139,6 +147,8 @@ def session_start(data, ctx):
             summary += " · stale: " + ", ".join(r["id"] for r, _, _ in report["stale"])
         if report["needs_person"]:
             summary += " · to confirm: " + ", ".join(r["id"] for r, _ in report["needs_person"])
+    if unused:
+        summary += " · not seen lately: " + ", ".join(r["id"] for r in unused)
     return {
         "systemMessage": summary,
         "hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -210,7 +220,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 
@@ -318,6 +328,7 @@ def guard_tool_call(ctx, data, scoped, before, retry):
         if extra:
             extra = ["Also, before this %s, these project rules apply:" % before] + extra
             state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+            usage.note(ctx.paths, ctx.gate, sid, [r for r, _ in pauses if r["id"] in ids], "delivered")
         out = _deny("\n".join([head] + blocks + extra + [tail]))
     elif pauses:
         head = "sayonce: before this %s, project rules apply:" % before
@@ -325,6 +336,7 @@ def guard_tool_call(ctx, data, scoped, before, retry):
         room = MAX_INJECT_CHARS - len(head) - len(tail) - 4
         lines, ids = _pause_lines(pauses, room)
         state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+        usage.note(ctx.paths, ctx.gate, sid, [r for r, _ in pauses if r["id"] in ids], "delivered")
         out = _deny("\n".join([head] + lines + [tail]))
     elif notes:
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -342,6 +354,15 @@ def guard_tool_call(ctx, data, scoped, before, retry):
     return out
 
 
+def _named(ctx, rules, **used):
+    """Rules whose named paths or commands this call or prompt uses (9a); [] if that fails."""
+    try:
+        return usage.named_used(rules, **used)
+    except Exception as exc:
+        state.log_error(ctx.paths, ctx.gate, "usage.named", exc)
+        return []
+
+
 def pre_tool_use(data, ctx):
     sid = data.get("session_id")
     tool_input = data.get("tool_input") or {}
@@ -351,7 +372,10 @@ def pre_tool_use(data, ctx):
             return _allow("sayonce's own CLI; it reads and writes only this project's sayonce files")
         if not isinstance(command, str):
             return None
-        found = match.rules_for_command(store.load_rules(ctx.paths), command) if sid else []
+        rules = store.load_rules(ctx.paths)
+        if sid:
+            usage.note(ctx.paths, ctx.gate, sid, _named(ctx, rules, command=command), "named")
+        found = match.rules_for_command(rules, command) if sid else []
         return guard_tool_call(ctx, data, [(r, None) for r, _ in found], "command",
                                "retry it, or run what the rules say instead.")
     if data.get("tool_name") not in EDIT_TOOLS:
@@ -368,7 +392,10 @@ def pre_tool_use(data, ctx):
             "`sayonce list` shows the ids." % rel_path)
     if not rel_path:
         return None
-    found = match.rules_for_path(store.load_rules(ctx.paths), rel_path) if sid else []
+    rules = store.load_rules(ctx.paths)
+    if sid:
+        usage.note(ctx.paths, ctx.gate, sid, _named(ctx, rules, rel_path=rel_path), "named")
+    found = match.rules_for_path(rules, rel_path) if sid else []
     out = guard_tool_call(ctx, data, [(r, rel_path) for r in found], "edit", "retry it.")
     if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
         failures.note_edit(ctx.paths, ctx.gate, sid, rel_path)  # job 4: did the code change?
@@ -385,6 +412,7 @@ def instructions_loaded(data, ctx):
     ids = render.ids_in_file(path)
     if ids:
         state.mark_shown(ctx.paths, sid, ctx.gate, ids)
+        usage.note_ids(ctx.paths, ctx.gate, sid, ids, "delivered")
     return None
 
 
@@ -407,6 +435,7 @@ def correction(ctx, sid, prompt, found):
         return ("sayonce: the user says something was done again against what they asked. If it is a "
                 "kept rule, follow it and name its id; if it isn't kept yet, record it."), None, False
     count, escalated = enforce.breach_and_escalate(ctx.paths, ctx.gate, rec)
+    usage.note(ctx.paths, ctx.gate, sid, [rec], "breached")
     line = ("sayonce: the user says %s was broken again; counted as a breach (%d so far)%s. Follow it: %s"
             % (rec["id"], count, ", and it is now blocked" if escalated else "", enforce._body(rec)))
     msg = ("sayonce: %s is now blocked after %d breaches." % (rec["id"], count)) if escalated else None
@@ -427,6 +456,7 @@ def keyword_rules(ctx, sid, prompt):
     if not found:
         return []
     state.mark_shown(ctx.paths, sid, ctx.gate, [r["id"] for r in found])
+    usage.note(ctx.paths, ctx.gate, sid, found, "delivered")
     return ["sayonce: a project rule applies to this task: %s (%s)" % (render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
             for r in found]
 
@@ -447,6 +477,7 @@ def user_prompt_submit(data, ctx):
         lines.append(NUDGE + (SESSION_HINT if found["session"] else ""))
     if sid:
         lines.extend(keyword_rules(ctx, sid, prompt))
+        usage.note(ctx.paths, ctx.gate, sid, _named(ctx, store.load_rules(ctx.paths), prompt=prompt), "named")
     if not lines:
         return None
     out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",

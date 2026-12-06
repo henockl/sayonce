@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review what sayonce keeps for this project and what needs attention (stale rules, outdated paths in CLAUDE.md, overlaps, budgets, rules close to a block, rules waiting for a person).
+description: Review what sayonce keeps for this project and what needs attention (stale rules, outdated paths in CLAUDE.md, overlaps, budgets, rules close to a block, rules waiting for a person, rules not seen lately).
 disable-model-invocation: true
 ---
 
@@ -16,6 +16,9 @@ most important first. For each item, propose the next step and ask before changi
 - **budget**: suggest scoping the named rules (`--merge ID --path ...`), or moving parts of CLAUDE.md.
 - **one breach from a block**: mention it; nothing to do unless the rule is out of date.
 - **waiting for a person**: ask whether the event happened; if so, `sayonce end ID --because ...`.
+- **not seen in your last 10 sessions**: say that ending a rule ends it for the whole team, and ask
+  for each: end it (`sayonce end ID --because ...`) or keep it (`sayonce keep ID`). Never end one
+  without the user's answer.
 
 If something was changed by mistake, `sayonce undo` reverses the user's latest sayonce write.
 If the report says nothing to review, say so in one line.

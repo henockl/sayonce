@@ -4,7 +4,8 @@
 the redesign is merged", "we use pnpm here, the monorepo needs workspaces") and sayonce keeps it as a
 rule: who said it, when, and why. It brings the rule back in later sessions only where it applies,
 ends it when its condition is met, learns from failed commands, keeps your instruction files tidy,
-and blocks a rule that keeps getting broken.
+and blocks a rule that keeps getting broken. It also notices a rule that hasn't mattered to you in a
+while and asks whether to end it.
 
 It is plain Python (3.9 or later, standard library only), and makes no network calls and no model
 calls of its own. All judgement stays with the Claude you are already talking to: sayonce's hooks
@@ -46,7 +47,8 @@ records it and tells you in one line. If it misses one, it's reminded once at th
 You can also ask directly ("remember that…") or run `/sayonce:remember`.
 
 - `/sayonce:review` shows what needs attention: stale rules, outdated paths in your CLAUDE.md,
-  overlaps, rules close to a block, and rules waiting for you to confirm something happened.
+  overlaps, rules close to a block, rules waiting for you to confirm something happened, and rules
+  not seen in your last 10 sessions.
 - Say "for this session…" to keep a rule for this session only: it never reaches the store.
 
 Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`):
@@ -61,6 +63,7 @@ Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`
 | `sayonce review` | The report behind `/sayonce:review`. |
 | `sayonce undo` | Reverse your latest sayonce change (a supersede or merge is undone in one step). |
 | `sayonce dismiss --file F --path P` | Stop flagging a path that your own instruction file names. |
+| `sayonce keep ID` | Keep a rule suggested as not seen lately; it isn't suggested again for another 10 of your sessions. |
 
 A rule, as it appears in the generated rule file Claude Code loads:
 
@@ -80,7 +83,7 @@ Everything lives under `.claude/` in your project:
 | `.claude/sayonce/dismissed.json` | yes | Path flags you dismissed. |
 | `.claude/rules/sayonce.md` | yes | Generated: rules that apply everywhere. Claude Code loads it at start. |
 | `.claude/rules/sayonce/<folder>.md` | yes | Generated: folder rules, with `paths:` so Claude Code loads each only for matching files. |
-| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
+| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, how often each rule came up in your sessions (ids and numbers only), the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
 
 Committing the store means the team shares the rules, and a block holds for everyone.
 
@@ -93,7 +96,7 @@ refused.
 
 | Hook | Why |
 |---|---|
-| `SessionStart` | Checks end conditions and staleness, rebuilds the generated rule files, audits everything kept for secrets, and gives Claude a short note on what changed since last time. You see one line, e.g. `sayonce: 12 rules kept · ended: sy-2`. |
+| `SessionStart` | Checks end conditions and staleness, rebuilds the generated rule files, audits everything kept for secrets, counts the session, and gives Claude a short note on what changed since last time and which rules haven't come up lately. You see one line, e.g. `sayonce: 12 rules kept · ended: sy-2`. |
 | `UserPromptSubmit` | Spots wording that sounds like a lasting decision, "for this session", "I told you", an override ("anyway"), or a rule's keyword, and adds a line of context. Your prompt is never stored. |
 | `PreToolUse` (Edit, Write, NotebookEdit, Bash) | Shows a folder or command rule the first time it matters (a short pause, worded as context), and applies the reminder-then-block ladder to rules with a check. Lets plain `sayonce …` calls through without a permission prompt. |
 | `PostToolUse` (Bash) | Notices `sayonce` output, pairs a failed command with the one that then worked, and re-checks end conditions right after `git merge`, `pull`, `checkout`, `mv` and the like. |
@@ -142,7 +145,7 @@ conditions and renames.
   can slip through; `/sayonce:review` lists the overlaps it does find.
 - **Content checks see Claude's Edit and Write**, not text written through the shell (`sed -i`,
   heredocs).
-- **Speed:** with 200 rules kept, each hook takes about 40–55 ms (Python start-up included), and
+- **Speed:** with 200 rules kept, each hook takes about 45–60 ms (Python start-up included), and
   session start about 90 ms (`dev/bench`). Two sessions writing at once don't corrupt the store
   (`dev/concurrency`).
 - **If something goes wrong inside sayonce, it gets out of the way:** hooks fail open and log to
@@ -152,19 +155,28 @@ conditions and renames.
 
 Beyond the six jobs:
 
-- **A failing command becomes a rule with a check**, not only a note: next time, the same command is
-  stopped before it runs, and Claude is pointed to the one that works.
-- **Instructions backed by a check**: a rule can forbid a command, files or a piece of text, and is
-  enforced, not just repeated.
-- **Retiring instructions**: rules end on a date, a merge, or a file appearing or disappearing; when
-  the always-on rules grow past 30, the ones that could be scoped are suggested.
-- **Session-only rules**, **task keywords**, **`undo`**, and **`/sayonce:review`**.
+- **A failing command becomes an instruction**, not only a note: a rule with a check, so next time
+  the same command is stopped before it runs and Claude is pointed to the one that works.
+- **Rules with sayonce's own check**: a rule can forbid a command, files or a piece of text, and
+  sayonce enforces it on Claude's tool calls. This checks Claude only: it doesn't add a test, lint
+  rule or hook to your project.
+- **Retiring rules that never matter.** sayonce counts, per person, the sessions in which each
+  rule came up: shown to Claude, matched by a tool call, broken, overridden, or a path or command
+  it names was used. A rule not seen in your last 10 sessions is raised at session start and in
+  `/sayonce:review`, saying that ending it ends it for the whole team, and Claude asks: end it, or
+  `sayonce keep ID`. Nothing is ended without your answer. An always-on rule is in context every
+  session, so being shown doesn't count for it, and one that names no path or command (like
+  "dates are ISO 8601") is never suggested.
+- **Session-only rules**, **task keywords**, **`undo`**, **`/sayonce:review`**, and a suggestion to
+  scope always-on rules once there are more than 30.
+
+Not built yet: backing a rule with a check in your project, and replaying a corrected moment.
 
 ## How it was built
 
 Phase by phase, each planned, reviewed and committed by hand. Every probe of Claude Code's
 behaviour and every design decision is in [DECISIONS.md](DECISIONS.md); the work log is in
-`.worklog/`. The engine has about 260 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
+`.worklog/`. The engine has about 300 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
 and each phase ended with headless Claude Code sessions on fresh projects playing the six jobs
 across two sessions.
 
