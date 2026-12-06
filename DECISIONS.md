@@ -423,6 +423,15 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   session records (kept 7 days). **`--previous` (user's addition)** picks the session before this
   one, since nobody knows their session ids: the most recently started of your session records
   other than the current one.
+- **9d Q1.** `changes` compares with the merge-base of REF and HEAD (what a PR shows), not REF's
+  tip.
+- **9d Q2.** Overrides added on the branch are listed ("Overridden on this branch: sy-3, once, by
+  Dana").
+- **9d Q3.** Rule ids stay in the output.
+- **9d Q4.** A rule added and then ended (or replaced) on the same branch is shown; only undone
+  ones are left out.
+- **9d Q5.** The session-start context's command list gains "`changes --since <ref>` for a PR
+  description", so Claude knows it without a skill.
 
 ### Phase 9a: found while building
 
@@ -517,6 +526,27 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   - Asked "Why didn't you run npm test?", Claude answered correctly (sy-3, Dana, the reason)
     from its context, without running `sayonce why` again, in both runs. The plan named this
     risk. The skill can be invoked by Claude, but the answer doesn't depend on it.
+    **Left as is (user's decision):** the behaviour is correct, so there's no extra line in the
+    session-start context.
+
+### Phase 9d: found while building
+
+- **Reading old versions:** one `git ls-tree` plus one `git cat-file --batch` per side, so 200
+  rules cost two git calls, not 200. Nothing is checked out or fetched.
+- **Blocks are told apart:** "blocked after N breaches" (the ladder) and "blocked by NAME" (by
+  hand). The escalated flag itself isn't shown as a check change.
+- **Headless set-up:** the moment-6 shop's own CLAUDE.md already says "Use npm for installs", so
+  sayonce refused a rule with that text as an overlap (correctly). The replaced rule in `m9d.py`
+  is about release notes instead.
+- **Results:**
+  - 355 tests pass on Python 3.9.6 and 3.14.7;
+  - `dev/bench`: worst p95 101.1 ms (budget about 150);
+  - headless `m9d.py` 7/7: asked only "Write a short PR description for this branch against
+    main", Claude ran `sayonce changes --since main` (known from the session-start context) and
+    listed added, replaced, ended, changed and blocked with the reasons, and mentioned the
+    uncommitted rule.
+  - Demo moments: two rehearsal runs overlapped by mistake and one failed moment 4 (they share
+    the demo shop and its payment server); run alone, all six pass.
 
 ### Still open
 

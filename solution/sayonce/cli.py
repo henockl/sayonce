@@ -13,7 +13,7 @@ import sys
 from . import EXIT_CHANGED, EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, SESSION_RETENTION_DAYS
 from . import UNUSED_AFTER_SESSIONS, VERSION
 from . import GIT_END_TYPES
-from . import conditions, instructions, match, project, render, snapshot, state, store, usage
+from . import changes, conditions, instructions, match, project, render, snapshot, state, store, usage
 from .redact import Gate, SecretRefused
 
 
@@ -566,6 +566,16 @@ def cmd_why(args, paths, gate):
     return EXIT_OK
 
 
+def cmd_changes(args, paths, gate):
+    """Rule changes on this branch since REF's merge-base, as Markdown for a PR description (9d)."""
+    rep = changes.report(paths, args.since, args.worktree)
+    if args.json:
+        print(gate.scrub(json.dumps(rep, ensure_ascii=False))[0])
+    else:
+        _print(changes.markdown(rep))
+    return EXIT_OK
+
+
 def cmd_keep(args, paths, gate):
     """Keep a rule that wasn't seen lately (9a): not suggested again for N of your sessions.
     Local to you: no history in the committed rule (9a Q3)."""
@@ -711,6 +721,12 @@ def build_parser():
     w.add_argument("--previous", action="store_true", help="the session before this one")
     w.add_argument("--json", action="store_true")
     w.set_defaults(func=cmd_why)
+
+    ch = sub.add_parser("changes", help="rule changes on this branch, as Markdown for a PR description")
+    ch.add_argument("--since", required=True, metavar="REF", help="compared from where this branch left REF")
+    ch.add_argument("--worktree", action="store_true", help="include uncommitted rule changes")
+    ch.add_argument("--json", action="store_true")
+    ch.set_defaults(func=cmd_changes)
 
     k = sub.add_parser("keep", help="keep a rule suggested as not seen lately (yours only)")
     k.add_argument("id")

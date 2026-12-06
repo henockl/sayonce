@@ -54,7 +54,7 @@ def describe(ctx, count, notice_lines=()):
         "Options: `--path GLOB`, `--command PAT`, `--ends date:YYYY-MM-DD|branch_merged:<branch>|"
         "path_missing:<path>|manual`, `--check-command PAT`/`--check-path GLOB`/`--check-content TEXT` "
         "(forbids it; blocked once broken twice), `--session` (this session only), `--instead` (only an "
-        "alternative the text doesn't state). Also `end <id> --because \"...\"`, `list`, `check`, `review`.",
+        "alternative the text doesn't state). Also `end <id> --because \"...\"`, `list`, `check`, `review`, `changes --since <ref>` (for a PR description).",
         "Run each sayonce command alone, nothing chained (no `;`, `&&`, pipes, redirects, `$?`): plain "
         "calls need no permission prompt.",
         "Exit 3 means a similar or opposite kept rule: ask the user, then re-run with `--supersedes ID`, "
@@ -222,7 +222,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep", "link", "snapshot", "why")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep", "link", "snapshot", "why", "changes")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 

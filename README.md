@@ -69,6 +69,7 @@ Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`
 | `sayonce dismiss --file F --path P` | Stop flagging a path that your own instruction file names. |
 | `sayonce link ID --project-check PATH --kind lint\|test\|hook\|script` | Record the project file that holds a check for a rule (`--remove PATH` to forget it). |
 | `sayonce snapshot [--compare --except PATH]` | Content hashes of the working tree, to show it's back as it was after a planted violation. |
+| `sayonce changes --since REF [--worktree]` | Rule changes on this branch since it left REF (added, replaced, ended, changed, blocked, overridden), with reasons, as Markdown for a PR description. Uncommitted rule changes are left out with a note unless `--worktree`. |
 | `sayonce why [--previous \| --session ID]` | The rules Claude was shown or held to in this session (or the previous one): blocked, reminded, shown, ended, with who, when and why. |
 | `sayonce keep ID` | Keep a rule suggested as not seen lately; it isn't suggested again for another 10 of your sessions. |
 
@@ -186,6 +187,10 @@ Beyond the six jobs:
   `sayonce keep ID`. Nothing is ended without your answer. An always-on rule is in context every
   session, so being shown doesn't count for it, and one that names no path or command (like
   "dates are ISO 8601") is never suggested.
+- **`sayonce changes --since main`.** A PR description section listing the project rules the
+  branch added, replaced, ended, changed or blocked, and any overrides, with who and why. It
+  compares from where the branch left `main` (as a PR does), reads old versions through git, and
+  notes uncommitted rule changes it left out. Ask Claude for a PR description and it uses it.
 - **`/sayonce:why`.** Ask which rules applied and why, and get an exact answer from what sayonce
   recorded in this session: what was blocked, reminded or shown before which edit, what ended, and
   each rule's who, when and why. `--previous` covers the session before this one. Commands are
@@ -199,7 +204,7 @@ Not built yet: replaying a corrected moment with and without a rule.
 
 Phase by phase, each planned, reviewed and committed by hand. Every probe of Claude Code's
 behaviour and every design decision is in [DECISIONS.md](DECISIONS.md); the work log is in
-`.worklog/`. The engine has about 340 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
+`.worklog/`. The engine has about 355 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
 and each phase ended with headless Claude Code sessions on fresh projects playing the six jobs
 across two sessions.
 
