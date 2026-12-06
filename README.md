@@ -121,6 +121,9 @@ Nothing sayonce keeps between sessions may hold a secret, so:
 - every write (rules, quotes, history, failure notes, session records, journal, generated files)
   passes a secret detector first: anything that looks like a key, token, password or private key is
   masked as `[secret removed]`, and a rule that is mostly a secret is refused;
+- a path, glob or anchor with a part that looks like a secret is refused, not masked (a masked
+  path would quietly stop matching), with a glob to use instead if the part is just a generated
+  name; hashed build files, timestamped migrations, UUIDs and SHAs pass;
 - failures keep only the command's shape and one redacted error line, never the full output;
 - `.env` files are named, never read;
 - at every session start, everything kept is scanned again, and any hit is masked in place;

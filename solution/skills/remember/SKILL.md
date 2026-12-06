@@ -57,7 +57,10 @@ If the user means it only for now ("for this session", "for now", "today"), add 
 the project's rules, and ends with `/clear`. `sayonce end sp-N` drops it.
 
 Never put a secret value (a key, token, password or `.env` value) in any field; describe it
-instead ("the staging API key").
+instead ("the staging API key"). If it exits with 4 on a path (`--path`, `--anchor`,
+`--check-path`, a path end condition), part of the path looks like a secret: if that part is a
+generated name (a build hash, an upload id), retry with the glob the message suggests; if it really
+is a secret, leave that path out and tell the user why.
 
 ## 3. If it exits with 3
 

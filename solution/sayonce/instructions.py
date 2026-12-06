@@ -128,7 +128,7 @@ def dismissed(paths):
 def dismiss(paths, gate, rel, token):
     path = os.path.join(paths.store, "dismissed.json")
     with store.lock(paths, path):
-        current = sorted(dismissed(paths) | {(gate.clean(rel), gate.clean(token))})
+        current = sorted(dismissed(paths) | {(store.guard_path(gate, rel, "--file"), store.guard_path(gate, token, "--path"))})
         store.write_text(paths, path, json.dumps([{"file": f, "path": p} for f, p in current], indent=2) + "\n", gate)
 
 

@@ -139,12 +139,15 @@ class LinkTest(ProjectCase):
         _, data = self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
         self.assertNotIn("project check", json.dumps(data))
 
-    def test_a_secret_in_the_path_is_never_kept(self):
+    def test_a_secret_in_the_path_is_refused_never_kept(self):
         for name, text, fragment in canaries():
             if name not in ("assignment", "entropy"):
                 continue
             self.write("tests/%s.js" % text, "x\n")
-            self.cli("link", "sy-1", "--project-check", "tests/%s.js" % text, "--kind", "test")
+            out = self.cli("link", "sy-1", "--project-check", "tests/%s.js" % text, "--kind", "test")
+            self.assertEqual(out.returncode, 4)
+            self.assertIn("use a glob for it instead: --project-check tests/*", out.stderr)
+            self.assertNotIn(fragment, out.stderr + out.stdout)
             self.assertNotIn(fragment, self.all_kept_text())
 
 

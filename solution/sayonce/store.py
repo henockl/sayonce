@@ -257,6 +257,28 @@ def _relative(root, raw, what):
     return p
 
 
+PATH_END_TYPES = ("path_exists", "path_missing")
+
+
+def guard_path(gate, value, flag):
+    """A path, glob or anchor the user gave is kept exactly, or refused: never masked, because a
+    masked path would silently stop matching anything. Refused (exit 4) when a segment looks like a
+    secret, with a glob in its place as the hint (user's decision after Phase 9b)."""
+    if not value:
+        return value
+    segments = value.split("/")
+    bad = {i for i, seg in enumerate(segments) if seg and gate.has_secret(seg)}
+    if not bad and not gate.has_secret(value):
+        return value
+    shown = gate.scrub(value)[0]
+    msg = "refused: %s %s has a part that looks like a secret" % (flag, shown)
+    if bad:
+        msg += (". If that part is a generated name (a build hash, an upload id, a timestamped file), not "
+                "a secret, use a glob for it instead: %s %s" % (flag, "/".join(
+                    "*" if i in bad else seg for i, seg in enumerate(segments))))
+    raise SecretRefused(msg)
+
+
 def normalise_anchors(root, given):
     """--anchor values: existing root-relative paths (Phase 4, Q3)."""
     out = []
@@ -377,7 +399,10 @@ def build_rule(fields, gate, who, session):
         quote = quote[:QUOTE_MAX - 1].rstrip() + "…"
     if ends:
         base = ends.get("base")
-        ends = {"type": ends["type"], "value": c(ends["value"]) if ends["value"] else None,
+        value = ends["value"]
+        if value and ends["type"] in PATH_END_TYPES:
+            value = guard_path(gate, value, "--ends %s:" % ends["type"])
+        ends = {"type": ends["type"], "value": c(value) if value else None,
                 "text": c(ends["text"])}
         if base:
             ends["base"] = base
@@ -393,11 +418,12 @@ def build_rule(fields, gate, who, session):
         "who": who,
         "when": at,
         "quote": quote,
-        "scope": {"always": always, "paths": [c(p) for p in paths_],
+        "scope": {"always": always, "paths": [guard_path(gate, p, "--path") for p in paths_],
                   "commands": [c(x) for x in commands], "keywords": [c(k) for k in keywords]},
         "ends": ends,
-        "anchors": [c(a.strip()) for a in fields.get("anchors") or [] if a.strip()],
-        "check": {"kind": check["kind"], "pattern": c(check["pattern"]),
+        "anchors": [guard_path(gate, a.strip(), "--anchor") for a in fields.get("anchors") or [] if a.strip()],
+        "check": {"kind": check["kind"], "pattern": (guard_path(gate, check["pattern"], "--check-path")
+                                                     if check["kind"] == "path" else c(check["pattern"])),
                   "escalated": bool(check.get("escalated"))} if check else None,
         "instead": c(instead) if instead else None,
         "status": "active",
@@ -652,7 +678,9 @@ def set_check(paths, rule_id, check, gate, who, session, reason="asked by the us
     rec = active_rule(paths, rule_id)
     prev = _copy(rec)
     if check:
-        rec["check"] = {"kind": check["kind"], "pattern": gate.clean(check["pattern"]), "escalated": True}
+        rec["check"] = {"kind": check["kind"], "pattern": (guard_path(gate, check["pattern"], "--check-path")
+                                                           if check["kind"] == "path" else gate.clean(check["pattern"])),
+                        "escalated": True}
     elif rec.get("check"):
         rec["check"]["escalated"] = True
     else:
@@ -722,7 +750,7 @@ def link_check(paths, rule_id, rel, kind, gate, who, session):
     rel = _relative(paths.root, rel, "--project-check")
     if not os.path.exists(os.path.join(paths.root, rel)):
         raise UsageError("%s doesn't exist: write the check first, then link it" % rel)
-    rel = gate.clean(rel)
+    rel = guard_path(gate, rel, "--project-check")
     rec = active_rule(paths, rule_id)
     prev = _copy(rec)
     checks = [c for c in rec.get("project_checks") or [] if c.get("path") != rel]
@@ -741,7 +769,7 @@ def unlink_check(paths, rule_id, rel, gate, who, session):
     rec = get_rule(paths, rule_id)
     if not rec:
         raise UsageError("no rule %s" % rule_id)
-    rel = gate.clean(_relative(paths.root, rel, "--remove"))
+    rel = guard_path(gate, _relative(paths.root, rel, "--remove"), "--remove")
     checks = rec.get("project_checks") or []
     keep = [c for c in checks if c.get("path") != rel]
     if len(keep) == len(checks):

@@ -458,6 +458,31 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   each difference: added, changed, deleted, "back to the committed version (its uncommitted
   changes are gone)", or HEAD moved.
 
+### After Phase 9b (user's review, 2026-12-06)
+
+- **Paths are refused, never masked (user's decision).** A path, glob or anchor the user gives
+  (`--path`, `--anchor`, `--check-path`, `path_exists:` and `path_missing:` end conditions,
+  `--project-check`, `dismiss --file/--path`) is kept exactly or refused with exit 4. A masked
+  path would silently stop matching anything, so a rule that looks fine would do nothing.
+  - The message shows the path masked, plus a glob with `*` in place of each suspect segment:
+    "If that part is a generated name (a build hash, an upload id, a timestamped file), not a
+    secret, use a glob for it instead: --path uploads/*/x.png".
+  - Free text (a rule's wording, its why, a quote) is still masked, as before.
+  - The remember skill tells Claude to retry with the glob, or to leave a real secret out and say
+    why.
+- **False-positive tests (user's request)** pin what must pass unchanged:
+  - hashed build output (Vite, webpack, Next.js, Gatsby, CRA);
+  - timestamped migrations (Rails, Prisma, Sequelize), Django `0001_initial.py`, Alembic
+    revision ids;
+  - UUID folders, git object paths, 40-character SHAs, `sha256-…` names;
+  - framework paths (`node_modules/@nestjs/core`, `src/app/(marketing)/[slug]/page.tsx`,
+    `.svelte-kit`, `__generated__`);
+  - long camelCase and kebab-case names, and globs.
+
+  Mixed-case random segments of 32 characters or more are refused deliberately, with the hint,
+  and so are known token shapes used as folder names. UUIDs and SHAs pass because their shapes
+  are recognised. None of the listed migration names is refused.
+
 ### Still open
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the
