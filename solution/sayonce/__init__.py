@@ -41,3 +41,4 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_OVERLAP = 3
 EXIT_SECRET = 4
+EXIT_CHANGED = 5   # sayonce snapshot --compare: the working tree differs

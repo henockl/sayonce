@@ -49,6 +49,8 @@ You can also ask directly ("remember that…") or run `/sayonce:remember`.
 - `/sayonce:review` shows what needs attention: stale rules, outdated paths in your CLAUDE.md,
   overlaps, rules close to a block, rules waiting for you to confirm something happened, and rules
   not seen in your last 10 sessions.
+- `/sayonce:project-check [ID]` backs a rule with a check in the project itself (a lint rule, a
+  test, a hook or a changed script), so people and CI are held to it too. You accept the diff.
 - Say "for this session…" to keep a rule for this session only: it never reaches the store.
 
 Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`):
@@ -63,6 +65,8 @@ Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`
 | `sayonce review` | The report behind `/sayonce:review`. |
 | `sayonce undo` | Reverse your latest sayonce change (a supersede or merge is undone in one step). |
 | `sayonce dismiss --file F --path P` | Stop flagging a path that your own instruction file names. |
+| `sayonce link ID --project-check PATH --kind lint\|test\|hook\|script` | Record the project file that holds a check for a rule (`--remove PATH` to forget it). |
+| `sayonce snapshot [--compare --except PATH]` | Content hashes of the working tree, to show it's back as it was after a planted violation. |
 | `sayonce keep ID` | Keep a rule suggested as not seen lately; it isn't suggested again for another 10 of your sessions. |
 
 A rule, as it appears in the generated rule file Claude Code loads:
@@ -83,7 +87,7 @@ Everything lives under `.claude/` in your project:
 | `.claude/sayonce/dismissed.json` | yes | Path flags you dismissed. |
 | `.claude/rules/sayonce.md` | yes | Generated: rules that apply everywhere. Claude Code loads it at start. |
 | `.claude/rules/sayonce/<folder>.md` | yes | Generated: folder rules, with `paths:` so Claude Code loads each only for matching files. |
-| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, how often each rule came up in your sessions (ids and numbers only), the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
+| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, how often each rule came up in your sessions (ids and numbers only), the last working-tree snapshot (paths and hashes), the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
 
 Committing the store means the team shares the rules, and a block holds for everyone.
 
@@ -157,9 +161,18 @@ Beyond the six jobs:
 
 - **A failing command becomes an instruction**, not only a note: a rule with a check, so next time
   the same command is stopped before it runs and Claude is pointed to the one that works.
-- **Rules with sayonce's own check**: a rule can forbid a command, files or a piece of text, and
-  sayonce enforces it on Claude's tool calls. This checks Claude only: it doesn't add a test, lint
-  rule or hook to your project.
+- **Rules backed by a check.** A rule can forbid a command, files or a piece of text, and sayonce
+  enforces it on Claude's tool calls. `/sayonce:project-check` goes further and backs a rule with a
+  check in the project itself, so people and CI are held to it too:
+  - Claude picks one: a rule in the linter you already use, otherwise a small test or a committed
+    hook step; for a command rule, the command itself (say, the `test` script runs `make check`).
+  - You accept it as a diff. No new dependency without asking, and never `.git/hooks`.
+  - Claude shows it passing, then failing on a violation planted in a new temporary file, which it
+    deletes. `sayonce snapshot --compare` then confirms by content that nothing else in the
+    working tree changed, your own uncommitted work included.
+  - `sayonce link` records which file holds the check, and the rule shows "Checked by: …".
+  - sayonce's own check stays. When the rule ends, the notice names the file, and Claude proposes
+    removing it.
 - **Retiring rules that never matter.** sayonce counts, per person, the sessions in which each
   rule came up: shown to Claude, matched by a tool call, broken, overridden, or a path or command
   it names was used. A rule not seen in your last 10 sessions is raised at session start and in
@@ -170,7 +183,7 @@ Beyond the six jobs:
 - **Session-only rules**, **task keywords**, **`undo`**, **`/sayonce:review`**, and a suggestion to
   scope always-on rules once there are more than 30.
 
-Not built yet: backing a rule with a check in your project, and replaying a corrected moment.
+Not built yet: replaying a corrected moment with and without a rule.
 
 ## How it was built
 
@@ -187,7 +200,7 @@ solution/
   bin/sayonce               the CLI and hook entry point
   sayonce/                  the engine: store, rendering, matching, end conditions, enforcement,
                             failures, redaction, instruction files
-  skills/remember, review   /sayonce:remember and /sayonce:review
+  skills/                   /sayonce:remember, /sayonce:review, /sayonce:project-check
 tests/                      unit and end-to-end tests (secrets included)
 dev/                        run-tests, bench, concurrency, and the Phase 0 probe plugin
 ```

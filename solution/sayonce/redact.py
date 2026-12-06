@@ -185,16 +185,40 @@ def looks_path(token):
     return "/" in token and any(_WORD_SEGMENT.match(seg) for seg in token.split("/"))
 
 
+_WORD_PART = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+
+
+def looks_identifier(token):
+    """CamelCase or snake_case made of real-looking words (UserProfileCardContainerWithHooks2):
+    few, long parts and few digit runs. A random key splits into many one- or two-character parts."""
+    parts = _WORD_PART.findall(token)
+    if not parts:
+        return False
+    digits = sum(1 for p in parts if p.isdigit())
+    return digits <= 2 and sum(len(p) for p in parts) / float(len(parts)) >= 3.5
+
+
 def looks_random(token):
-    if _UUID.match(token) or _HEX.match(token) or looks_path(token):
+    if _UUID.match(token) or _HEX.match(token) or looks_path(token) or looks_identifier(token):
         return False
     if not (re.search(r"[a-z]", token) and re.search(r"[A-Z]", token) and re.search(r"\d", token)):
         return False  # identifiers and paths rarely mix all three; random keys almost always do
     return _entropy(token) >= 4.0
 
 
+_SEGMENT_TOKEN = re.compile(r"[A-Za-z0-9+_-]{32,}")
+
+
+def _mask_token(token):
+    if not looks_path(token):
+        return _P if looks_random(token) else token
+    # A path is exempt as a whole, but a secret used as a file or folder name isn't (Phase 9b):
+    # each segment is judged like a bare token.
+    return _SEGMENT_TOKEN.sub(lambda m: _P if looks_random(m.group(0)) else m.group(0), token)
+
+
 def _mask_entropy(text):
-    return _LONG_TOKEN.sub(lambda m: _P if looks_random(m.group(0)) else m.group(0), text)
+    return _LONG_TOKEN.sub(lambda m: _mask_token(m.group(0)), text)
 
 
 # ---------------------------------------------------------------- public API

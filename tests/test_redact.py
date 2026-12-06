@@ -112,3 +112,24 @@ class KnownValueTest(ProjectCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PathSegmentTest(unittest.TestCase):
+    """Phase 9b: a secret used as a file or folder name is caught; long real names are not."""
+
+    def setUp(self):
+        self.g = Gate(None, {})
+
+    def test_secret_segment_in_a_path_is_masked(self):
+        key = "Q7v9Lm2Kp4" + "Rt8Zx1Wb6N" + "c3Hd5Fg0Js2A"
+        self.assertEqual(self.g.scrub("see src/a/%s/index.js here" % key)[0],
+                         "see src/a/[secret removed]/index.js here")
+        with self.assertRaises(SecretRefused):
+            self.g.clean("tests/%s.js" % key)
+
+    def test_long_identifiers_and_hashed_names_are_kept(self):
+        for text in ("src/components/UserProfileCardContainerWithHooks2.tsx",
+                     "getUserProfileCardContainerWithHooksV2",
+                     "dist/main.0123456789abcdef0123456789abcdef.js",
+                     "/Users/someone/projects/python/sayonce/solution"):
+            self.assertEqual(self.g.scrub(text)[0], text)

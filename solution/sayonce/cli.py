@@ -7,11 +7,12 @@ content is a secret.
 """
 import argparse
 import json
+import os
 import sys
 
-from . import EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, UNUSED_AFTER_SESSIONS, VERSION
+from . import EXIT_CHANGED, EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, UNUSED_AFTER_SESSIONS, VERSION
 from . import GIT_END_TYPES
-from . import conditions, instructions, match, project, render, state, store, usage
+from . import conditions, instructions, match, project, render, snapshot, state, store, usage
 from .redact import Gate, SecretRefused
 
 
@@ -151,7 +152,7 @@ def notice_items(report):
     """[(priority, line)] in report order."""
     out = []
     for rec, why in report["ended"]:
-        out.append((NOTICE_ENDED, "Ended: %s %s: %s." % (rec["id"], _short(rec), why)))
+        out.append((NOTICE_ENDED, "Ended: %s %s: %s.%s" % (rec["id"], _short(rec), why, render.project_check_note(rec))))
     for rec, missing, hints in report["stale"]:
         parts = []
         for a in missing:
@@ -246,6 +247,11 @@ def cmd_remember(args, paths, gate):
                              distinct_from=distinct_from)
         verb = "recorded"
         lines = ["replaces: %s" % ", ".join(args.supersedes)] if args.supersedes else []
+        for old in target_recs:
+            for c in old.get("project_checks") or []:
+                lines.append("%s had a project check in `%s` (%s): ask the user whether it still fits the new rule "
+                             "(`sayonce link %s --project-check %s --kind %s`) or should be removed (as a diff)."
+                             % (old["id"], c["path"], c["kind"], rec["id"], c["path"], c["kind"]))
     render.render_all(paths, gate)
     where = render.where_rendered(paths, rec)
     lines = ["kept: " + render.rule_line(rec)] + lines
@@ -272,7 +278,10 @@ def cmd_end(args, paths, gate):
     who = args.who or project.git_user_name(paths.root)
     rec = store.end_rule(paths, args.id, args.because, gate, who, store.session_id())
     render.render_all(paths, gate)
-    _emit(args, _marker("ended", rec["id"]), ["no longer applies: " + rec["text"]], {"rule": rec})
+    lines = ["no longer applies: " + rec["text"]]
+    if rec.get("project_checks"):
+        lines.append(render.project_check_note(rec).strip())
+    _emit(args, _marker("ended", rec["id"]), lines, {"rule": rec})
     return EXIT_OK
 
 
@@ -342,6 +351,12 @@ def review_report(paths, sid=None):
         "waiting_for_a_person": [],
         "session_only": state.session_rules(paths, sid),
         "not_seen": [],
+        "project_check_candidates": [{"id": r["id"], "text": r["text"]} for r in live
+                                     if r.get("status") == "active" and (r.get("check") or {}).get("kind") in ("content", "command")
+                                     and not r.get("project_checks")],
+        "project_checks_missing": [{"id": r["id"], "path": c["path"], "kind": c["kind"]} for r in live
+                                   for c in r.get("project_checks") or []
+                                   if not os.path.exists(os.path.join(paths.root, c["path"]))],
     }
     data = usage.load(paths)
     for r, entry, idle in usage.not_seen(paths, rules, data):
@@ -380,12 +395,66 @@ def cmd_review(args, paths, gate):
         out.append("waiting for a person: %s (until %s)" % (r["id"], r["until"]))
     for r in report["session_only"]:
         out.append("this session only: %s %s" % (r["id"], r["text"]))
+    for m in report["project_checks_missing"]:
+        out.append("project check missing: %s names `%s`, which no longer exists (restore it, or "
+                   "`sayonce link %s --remove %s`)" % (m["id"], m["path"], m["id"], m["path"]))
+    for r in report["project_check_candidates"]:
+        out.append("could be backed by a project check: %s %s (`/sayonce:project-check %s`)" % (r["id"], r["text"], r["id"]))
     for r in report["not_seen"]:
         out.append("not seen in your last %d sessions: %s %s (%s; ending it ends it for the whole team: "
                    "`sayonce end %s --because ...`, or `sayonce keep %s`)" % (
                        UNUSED_AFTER_SESSIONS, r["id"], r["text"], r["summary"], r["id"], r["id"]))
     print(gate.scrub("\n".join(out or ["sayonce: nothing to review"]))[0])
     return EXIT_OK
+
+
+def cmd_link(args, paths, gate):
+    """Record (or with --remove, forget) the project file holding a check for a rule (9b)."""
+    state.ensure(paths, gate)
+    who = args.who or project.git_user_name(paths.root)
+    if args.remove:
+        rec = store.unlink_check(paths, args.id, args.remove, gate, who, store.session_id())
+        render.render_all(paths, gate)
+        _emit(args, _marker("unlinked", rec["id"]), ["no longer linked: " + args.remove], {"rule": rec})
+        return EXIT_OK
+    if not args.project_check or not args.kind:
+        raise store.UsageError("give --project-check PATH and --kind %s, or --remove PATH"
+                               % "|".join(store.PROJECT_CHECK_KINDS))
+    rec = store.link_check(paths, args.id, args.project_check, args.kind, gate, who, store.session_id())
+    render.render_all(paths, gate)
+    _emit(args, _marker("linked", rec["id"]), ["kept: " + render.rule_line(rec)], {"rule": rec})
+    return EXIT_OK
+
+
+def cmd_snapshot(args, paths, gate):
+    """Content hashes of the working tree, before and after a planted violation (9b)."""
+    state.ensure(paths, gate)
+    if not args.compare:
+        if args.except_:
+            raise store.UsageError("--except goes with --compare")
+        snap = snapshot.save(paths, gate)
+        _print("sayonce: snapshot taken (%d changed or untracked file%s; HEAD %s)" % (
+            len(snap["files"]), "" if len(snap["files"]) == 1 else "s", (snap["head"] or "none")[:10]))
+        return EXIT_OK
+    diffs, dirty, head = snapshot.compare(paths, gate, args.except_)
+    if args.json:
+        print(gate.scrub(json.dumps({"same": not diffs and not head, "differences": diffs,
+                                     "excepted_with_earlier_changes": dirty, "head": head}))[0])
+        return EXIT_OK if not diffs and not head else EXIT_CHANGED
+    lines = []
+    if not diffs and not head:
+        lines.append("sayonce: the working tree is as it was at the snapshot%s" % (
+            " (not compared: %s)" % ", ".join(args.except_) if args.except_ else ""))
+    else:
+        lines.append("sayonce: the working tree differs from the snapshot:")
+        lines.extend("- %s: %s" % (rel, how) for rel, how in diffs)
+        if head:
+            lines.append("- " + head)
+    for rel in dirty:
+        lines.append("note: %s had uncommitted changes before the snapshot and wasn't compared: show the user "
+                     "its diff, so they can see their own changes are intact" % rel)
+    _print("\n".join(lines))
+    return EXIT_OK if not diffs and not head else EXIT_CHANGED
 
 
 def cmd_keep(args, paths, gate):
@@ -419,6 +488,8 @@ def cmd_show(args, paths, gate):
         n = (state.breaches(paths).get(rec["id"]) or {}).get("count", 0)
         print("check: %s %s; %s; broken %d time%s here" % (c["kind"], c["pattern"],
               "blocked" if c.get("escalated") else "not blocked yet", n, "" if n == 1 else "s"))
+    for c in rec.get("project_checks") or []:
+        print("project check: %s (%s), linked by %s on %s" % (c["path"], c["kind"], c.get("by"), (c.get("at") or "")[:10]))
     if rec.get("quote"):
         print("said: \"%s\"" % rec["quote"])
     for h in rec.get("history") or []:
@@ -509,6 +580,22 @@ def build_parser():
     d.add_argument("--file", required=True)
     d.add_argument("--path", required=True)
     d.set_defaults(func=cmd_dismiss)
+
+    ln = sub.add_parser("link", help="record the project file that holds a check for a rule")
+    ln.add_argument("id")
+    ln.add_argument("--project-check", metavar="PATH", help="the file holding the check (it must exist)")
+    ln.add_argument("--kind", choices=list(store.PROJECT_CHECK_KINDS))
+    ln.add_argument("--remove", metavar="PATH", help="forget this linked check (the file isn't touched)")
+    ln.add_argument("--who")
+    ln.add_argument("--json", action="store_true")
+    ln.set_defaults(func=cmd_link)
+
+    sn = sub.add_parser("snapshot", help="content hashes of the working tree, to compare after a change")
+    sn.add_argument("--compare", action="store_true", help="compare with the last snapshot")
+    sn.add_argument("--except", dest="except_", action="append", default=[], metavar="PATH",
+                    help="leave this file or folder out of the comparison (the check's own files)")
+    sn.add_argument("--json", action="store_true")
+    sn.set_defaults(func=cmd_snapshot)
 
     k = sub.add_parser("keep", help="keep a rule suggested as not seen lately (yours only)")
     k.add_argument("id")

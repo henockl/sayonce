@@ -31,6 +31,9 @@ def rule_line(rec):
         parts.append("Until: " + _sentence(ends["text"]))
     if rec.get("instead"):
         parts.append("Instead: " + _sentence(rec["instead"]))
+    checks = rec.get("project_checks") or []
+    if checks:
+        parts.append("Checked by: %s." % ", ".join("`%s` (%s)" % (c["path"], c["kind"]) for c in checks))
     if (rec.get("check") or {}).get("escalated"):
         parts.append("(Blocked.)")
     if rec.get("status") == "stale":
@@ -42,6 +45,19 @@ def rule_line(rec):
             parts.append("(Flagged stale: something it refers to has moved.)")
     return "- %s (%s, %s, %s)" % (" ".join(parts), rec.get("who") or "user",
                                    (rec.get("when") or "")[:10], rec["id"])
+
+
+def project_check_note(rec):
+    """For an ended rule with project checks (9b, Q3): one sentence asking Claude to propose
+    removing them. Empty when it has none."""
+    checks = rec.get("project_checks") or []
+    if not checks:
+        return ""
+    files = ", ".join("`%s` (%s)" % (c["path"], c["kind"]) for c in checks)
+    many = len(checks) > 1
+    return (" Its project check%s %s: propose removing %s as a diff the user accepts, then "
+            "`sayonce link %s --remove PATH`." % ("s are in" if many else " is in", files,
+                                                  "them" if many else "it", rec["id"]))
 
 
 def _slug(globs, taken):

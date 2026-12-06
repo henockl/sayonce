@@ -708,3 +708,49 @@ def end_rule(paths, rule_id, because, gate, who, session):
     rec.setdefault("history", []).append(entry)
     save_rule(paths, rec, gate, "ended", prev)
     return rec
+
+
+# ---------------------------------------------------------------- project checks (Phase 9b)
+
+PROJECT_CHECK_KINDS = ("lint", "test", "hook", "script")
+
+
+def link_check(paths, rule_id, rel, kind, gate, who, session):
+    """Record that a file of the project holds a check for this rule (`sayonce link`)."""
+    if kind not in PROJECT_CHECK_KINDS:
+        raise UsageError("--kind must be one of: %s" % ", ".join(PROJECT_CHECK_KINDS))
+    rel = _relative(paths.root, rel, "--project-check")
+    if not os.path.exists(os.path.join(paths.root, rel)):
+        raise UsageError("%s doesn't exist: write the check first, then link it" % rel)
+    rel = gate.clean(rel)
+    rec = active_rule(paths, rule_id)
+    prev = _copy(rec)
+    checks = [c for c in rec.get("project_checks") or [] if c.get("path") != rel]
+    checks.append({"path": rel, "kind": kind, "at": now(), "by": gate.clean(who or "user")})
+    rec["project_checks"] = checks
+    entry = {"at": now(), "event": "linked", "by": gate.clean(who or "user"), "path": rel, "kind": kind}
+    if session:
+        entry["session"] = session
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "linked", prev)
+    return rec
+
+
+def unlink_check(paths, rule_id, rel, gate, who, session):
+    """Forget a linked project check (the file itself is the user's: never touched)."""
+    rec = get_rule(paths, rule_id)
+    if not rec:
+        raise UsageError("no rule %s" % rule_id)
+    rel = gate.clean(_relative(paths.root, rel, "--remove"))
+    checks = rec.get("project_checks") or []
+    keep = [c for c in checks if c.get("path") != rel]
+    if len(keep) == len(checks):
+        raise UsageError("%s has no project check at %s" % (rule_id, rel))
+    prev = _copy(rec)
+    rec["project_checks"] = keep
+    entry = {"at": now(), "event": "unlinked", "by": gate.clean(who or "user"), "path": rel}
+    if session:
+        entry["session"] = session
+    rec.setdefault("history", []).append(entry)
+    save_rule(paths, rec, gate, "unlinked", prev)
+    return rec

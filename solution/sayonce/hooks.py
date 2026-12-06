@@ -220,7 +220,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep", "link", "snapshot")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 
@@ -314,7 +314,7 @@ def guard_tool_call(ctx, data, scoped, before, retry):
                                  if r["id"] not in handled and r["id"] not in shown]
     if not sid:
         pauses = []
-    notes = (["sayonce: %s ended: %s." % (r["id"], why) for r, why in verdict["ended"]]
+    notes = (["sayonce: %s ended: %s.%s" % (r["id"], why, render.project_check_note(r)) for r, why in verdict["ended"]]
              + [enforce.override_line(r, w) for r, w in verdict["overridden"]]
              + [enforce.remind_line(r, w, n) for r, w, n in verdict["remind"]])
     out = None

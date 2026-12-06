@@ -396,6 +396,24 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   command it names is used. So a working lesson (Claude goes straight to `make e2e`) isn't taken
   for an unused one.
 - **9a Q3, `keep` is local.** It's per person, with no history in the committed rule.
+- **9b Q1, showing a command check fail.** Claude asks the user to let the forbidden command run
+  once ("run it anyway"): an override, recorded in history, not a breach.
+- **9b Q2, what `link` accepts.** The skill offers only rules with a content or command check, but
+  `sayonce link` accepts any active rule.
+- **9b Q3, hooks.** Never `.git/hooks` (not shared). Use the project's committed hook setup
+  (husky, pre-commit, lefthook) only if there is one; otherwise a test or a check wired into the
+  existing test command.
+- **9b Q4.** Candidates for a project check appear only in `review`, never at session start.
+- **9b, the working tree is compared by content, not by `git status` (user's change).**
+  - Before starting, `sayonce snapshot` records a hash of each changed or untracked file's
+    content, the staged version and HEAD. After the violation is removed,
+    `sayonce snapshot --compare --except <the check's files>` reports any difference.
+  - A check file that already had uncommitted changes is named, so the user can look at its
+    diff. `.env` files are compared by size and time, never read.
+  - The violation is planted in a new temporary file under the rule's scope where possible, so
+    removing it is a delete, not an edit of existing code.
+  - A test covers a target file that already has uncommitted changes: restoring it correctly
+    compares equal, and `git checkout` (which would lose the user's changes) is reported.
 
 ### Phase 9a: found while building
 
@@ -421,6 +439,24 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
     Claude raised only the unused rule, said ending it is team-wide, asked "end or keep", and
     did what the answer said (ended it; or `sayonce keep`, after which the next session had no
     notice).
+
+### Phase 9b: found while building
+
+- **A secret used as a file or folder name slipped through the secret gate.** This was there
+  before 9b: path-shaped text was exempt from the randomness check as a whole, so a random key
+  as a segment (`tests/<key>.js`) was kept in `--path`, anchors and now project-check paths.
+  - Each path segment is now judged like a bare word: a secret segment is masked, and a path that
+    is mostly secret is refused.
+  - To keep false alarms down, a camelCase or snake_case name made of word-like parts with at most
+    two runs of digits (`UserProfileCardContainerWithHooks2`) isn't treated as random, in paths or
+    in plain text. All the canaries are still caught.
+- **The snapshot leaves out sayonce's own files** (the store and the generated rule files). They
+  change through the CLI during the very steps being checked (a link, an override's history), and
+  they aren't the user's work. A secret-looking file name is kept masked, the same way each time,
+  so comparing still works.
+- **`sayonce snapshot --compare` exits 5** when the tree differs (0 when it's the same). It names
+  each difference: added, changed, deleted, "back to the committed version (its uncommitted
+  changes are gone)", or HEAD moved.
 
 ### Still open
 
