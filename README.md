@@ -51,6 +51,8 @@ You can also ask directly ("remember that…") or run `/sayonce:remember`.
   not seen in your last 10 sessions.
 - `/sayonce:project-check [ID]` backs a rule with a check in the project itself (a lint rule, a
   test, a hook or a changed script), so people and CI are held to it too. You accept the diff.
+- `/sayonce:why` lists the rules Claude was shown or held to in this session (or `previous`), with
+  who set each, when and why. Claude uses it too when you ask "why didn't you…?".
 - Say "for this session…" to keep a rule for this session only: it never reaches the store.
 
 Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`):
@@ -67,6 +69,7 @@ Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`
 | `sayonce dismiss --file F --path P` | Stop flagging a path that your own instruction file names. |
 | `sayonce link ID --project-check PATH --kind lint\|test\|hook\|script` | Record the project file that holds a check for a rule (`--remove PATH` to forget it). |
 | `sayonce snapshot [--compare --except PATH]` | Content hashes of the working tree, to show it's back as it was after a planted violation. |
+| `sayonce why [--previous \| --session ID]` | The rules Claude was shown or held to in this session (or the previous one): blocked, reminded, shown, ended, with who, when and why. |
 | `sayonce keep ID` | Keep a rule suggested as not seen lately; it isn't suggested again for another 10 of your sessions. |
 
 A rule, as it appears in the generated rule file Claude Code loads:
@@ -87,7 +90,7 @@ Everything lives under `.claude/` in your project:
 | `.claude/sayonce/dismissed.json` | yes | Path flags you dismissed. |
 | `.claude/rules/sayonce.md` | yes | Generated: rules that apply everywhere. Claude Code loads it at start. |
 | `.claude/rules/sayonce/<folder>.md` | yes | Generated: folder rules, with `paths:` so Claude Code loads each only for matching files. |
-| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records, breach counts, how often each rule came up in your sessions (ids and numbers only), the last working-tree snapshot (paths and hashes), the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
+| `.claude/sayonce/local/` | no (it ignores itself) | Per-person state: session records (including what happened to which rule, without command text), breach counts, how often each rule came up in your sessions (ids and numbers only), the last working-tree snapshot (paths and hashes), the change journal behind `undo`, redacted failures waiting to be paired, an error log. |
 
 Committing the store means the team shares the rules, and a block holds for everyone.
 
@@ -183,6 +186,10 @@ Beyond the six jobs:
   `sayonce keep ID`. Nothing is ended without your answer. An always-on rule is in context every
   session, so being shown doesn't count for it, and one that names no path or command (like
   "dates are ISO 8601") is never suggested.
+- **`/sayonce:why`.** Ask which rules applied and why, and get an exact answer from what sayonce
+  recorded in this session: what was blocked, reminded or shown before which edit, what ended, and
+  each rule's who, when and why. `--previous` covers the session before this one. Commands are
+  never quoted, only which tool was involved.
 - **Session-only rules**, **task keywords**, **`undo`**, **`/sayonce:review`**, and a suggestion to
   scope always-on rules once there are more than 30.
 
@@ -192,7 +199,7 @@ Not built yet: replaying a corrected moment with and without a rule.
 
 Phase by phase, each planned, reviewed and committed by hand. Every probe of Claude Code's
 behaviour and every design decision is in [DECISIONS.md](DECISIONS.md); the work log is in
-`.worklog/`. The engine has about 300 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
+`.worklog/`. The engine has about 340 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
 and each phase ended with headless Claude Code sessions on fresh projects playing the six jobs
 across two sessions.
 
@@ -203,7 +210,7 @@ solution/
   bin/sayonce               the CLI and hook entry point
   sayonce/                  the engine: store, rendering, matching, end conditions, enforcement,
                             failures, redaction, instruction files
-  skills/                   /sayonce:remember, /sayonce:review, /sayonce:project-check
+  skills/                   /sayonce:remember, /sayonce:review, /sayonce:project-check, /sayonce:why
 tests/                      unit and end-to-end tests (secrets included)
 dev/                        run-tests, bench, concurrency, and the Phase 0 probe plugin
 ```

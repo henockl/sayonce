@@ -414,6 +414,15 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
     removing it is a delete, not an edit of existing code.
   - A test covers a target file that already has uncommitted changes: restoring it correctly
     compares equal, and `git checkout` (which would lose the user's changes) is reported.
+- **9c Q1, what an event keeps.** The rule id, what happened, the turn and the tool, plus the file
+  for edits; never the command text.
+- **9c Q2.** Always-on rules are listed in `why` only when something happened to them, plus one
+  count line.
+- **9c Q3.** 9a's "named" uses stay out of `why`.
+- **9c Q4, which sessions.** This session by default, and `--session ID` for another of your own
+  session records (kept 7 days). **`--previous` (user's addition)** picks the session before this
+  one, since nobody knows their session ids: the most recently started of your session records
+  other than the current one.
 
 ### Phase 9a: found while building
 
@@ -482,6 +491,32 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   Mixed-case random segments of 32 characters or more are refused deliberately, with the hint,
   and so are known token shapes used as folder names. UUIDs and SHAs pass because their shapes
   are recognised. None of the listed migration names is refused.
+
+### Phase 9c: found while building
+
+- **Events are recorded where they happen:**
+  - PreToolUse records pauses, reminders, blocks, overrides and the ladder's end;
+  - InstructionsLoaded records "loaded"; UserPromptSubmit records keyword and "I told you";
+  - SessionStart and PostToolUse after git record ends by a condition, and `sayonce end` records
+    an end by hand.
+
+  Each is recorded once per rule, kind and turn, with at most 100 per session. A failure is logged
+  and never blocks a hook.
+- **Wording:** a rule that ended before the first prompt reads "ended at the start of the
+  session", not "turn 0". The count line reads "1 other rule that applies everywhere".
+- **Results:**
+  - 343 tests pass on Python 3.9.6 and 3.14.7;
+  - `dev/bench`: worst p95 95.4 ms (budget about 150);
+  - the six demo moments pass.
+- **Headless (`m9c.py`, moment-6 shop):**
+  - the edit was paused by the zod rule and `npm test` was blocked;
+  - `/sayonce:why` ran `sayonce why` and listed exactly those two, with who, date and reason,
+    and no rule that didn't come up.
+  - A first run asked only "run npm test": Claude followed the rule from the start, so nothing
+    was blocked, and `why` said so correctly.
+  - Asked "Why didn't you run npm test?", Claude answered correctly (sy-3, Dana, the reason)
+    from its context, without running `sayonce why` again, in both runs. The plan named this
+    risk. The skill can be invoked by Claude, but the answer doesn't depend on it.
 
 ### Still open
 

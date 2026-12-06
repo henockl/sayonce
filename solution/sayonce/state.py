@@ -268,3 +268,61 @@ def drop_pending(paths, gate, rule_id):
         store.remove(paths, path)
         return True
     return False
+
+
+# ---------------------------------------------------------------- what happened to rules (9c)
+
+EVENT_KINDS = ("paused", "loaded", "keyword", "reminded", "blocked", "overridden", "corrected", "ended")
+EVENTS_MAX = 100
+
+
+def note_event(paths, session_id, gate, ids, what, tool=None, file=None):
+    """Record what happened to these rules in this turn, for `sayonce why` (9c). One event per
+    rule, kind and turn; at most EVENTS_MAX a session. Never the command text (Q1)."""
+    if not session_id or not ids or what not in EVENT_KINDS:
+        return
+    try:
+        def change(data):
+            turn = int(data.get("turn_no") or 0)
+            events = data.setdefault("events", [])
+            seen = {(e.get("id"), e.get("what"), e.get("turn")) for e in events}
+            for rule_id in ids:
+                if (rule_id, what, turn) in seen:
+                    continue
+                event = {"id": rule_id, "what": what, "turn": turn}
+                if tool:
+                    event["tool"] = tool
+                if file:
+                    event["file"] = gate.scrub(file)[0]
+                events.append(event)
+            del events[:-EVENTS_MAX]
+        current = load_session(paths, session_id)
+        turn = int(current.get("turn_no") or 0)
+        have = {(e.get("id"), e.get("what"), e.get("turn")) for e in current.get("events") or []}
+        if all((i, what, turn) in have for i in ids):
+            return
+        update_session(paths, session_id, gate, change)
+    except Exception as exc:  # explaining never gets in the way of a hook
+        log_error(paths, gate, "event." + what, exc)
+
+
+def previous_session(paths, current=None):
+    """The most recently started of this person's session records other than `current`."""
+    best = None
+    if not os.path.isdir(paths.sessions):
+        return None
+    for name in os.listdir(paths.sessions):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(paths.sessions, name), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        sid = data.get("session_id")
+        if not sid or sid == current:
+            continue
+        key = data.get("started") or ""
+        if best is None or key > best[0]:
+            best = (key, sid)
+    return best[1] if best else None

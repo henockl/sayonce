@@ -10,7 +10,8 @@ import json
 import os
 import sys
 
-from . import EXIT_CHANGED, EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, UNUSED_AFTER_SESSIONS, VERSION
+from . import EXIT_CHANGED, EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, SESSION_RETENTION_DAYS
+from . import UNUSED_AFTER_SESSIONS, VERSION
 from . import GIT_END_TYPES
 from . import conditions, instructions, match, project, render, snapshot, state, store, usage
 from .redact import Gate, SecretRefused
@@ -278,6 +279,7 @@ def cmd_end(args, paths, gate):
     who = args.who or project.git_user_name(paths.root)
     rec = store.end_rule(paths, args.id, args.because, gate, who, store.session_id())
     render.render_all(paths, gate)
+    state.note_event(paths, store.session_id(), gate, [rec["id"]], "ended", "sayonce end")
     lines = ["no longer applies: " + rec["text"]]
     if rec.get("project_checks"):
         lines.append(render.project_check_note(rec).strip())
@@ -457,6 +459,113 @@ def cmd_snapshot(args, paths, gate):
     return EXIT_OK if not diffs and not head else EXIT_CHANGED
 
 
+_HELD = ("blocked", "reminded", "overridden", "corrected")
+_SHOWN = ("paused", "loaded", "keyword")
+_TIMES = {1: "once", 2: "twice"}
+
+
+def _event_phrase(what, events):
+    turns = ", ".join(str(e.get("turn")) for e in events)
+    count = _TIMES.get(len(events), "%d times" % len(events))
+    turn_word = "turn" if len(events) == 1 else "turns"
+    if what == "paused":
+        files = [e["file"] for e in events if e.get("file")]
+        where = ("before editing %s" % ", ".join(dict.fromkeys(files))) if files else "before a command"
+        return "shown %s (%s %s)" % (where, turn_word, turns)
+    label = {"loaded": "loaded with a matching file", "keyword": "shown with a prompt that named its keyword",
+             "reminded": "reminded", "blocked": "blocked", "overridden": "let through by the user's override",
+             "corrected": "counted as broken when the user said so", "ended": "ended"}[what]
+    if what == "ended" and all(not e.get("turn") for e in events):
+        return "ended at the start of the session"
+    if what in ("loaded", "keyword", "ended"):
+        return "%s (%s %s)" % (label, turn_word, turns)
+    return "%s %s (%s %s)" % (label, count, turn_word, turns)
+
+
+def why_report(paths, sid):
+    """What happened to which rules in one session (9c): held to, shown, ended, session-only."""
+    data = state.load_session(paths, sid)
+    by_rule = {}
+    for e in data.get("events") or []:
+        by_rule.setdefault(e.get("id"), []).append(e)
+    groups = {"held_to": [], "shown": [], "ended": []}
+    for rule_id, events in by_rule.items():
+        rec = store.get_rule(paths, rule_id) if rule_id and rule_id.startswith("sy-") else None
+        if not rec:
+            continue
+        kinds = [k for k in state.EVENT_KINDS if any(e.get("what") == k for e in events)]
+        item = {"id": rule_id, "text": rec["text"], "why": rec["why"], "who": rec.get("who") or "user",
+                "when": (rec.get("when") or "")[:10], "status": rec.get("status"),
+                "events": [{"what": k, "turns": [e.get("turn") for e in events if e.get("what") == k],
+                            "files": [e["file"] for e in events if e.get("what") == k and e.get("file")]}
+                           for k in kinds],
+                "summary": ", ".join(_event_phrase(k, [e for e in events if e.get("what") == k]) for k in kinds)}
+        if "ended" in kinds:
+            ended = next((h for h in reversed(rec.get("history") or []) if h.get("event") == "ended"), {})
+            item["ended_because"] = ended.get("because")
+            groups["ended"].append(item)
+        elif any(k in _HELD for k in kinds):
+            groups["held_to"].append(item)
+        else:
+            groups["shown"].append(item)
+    for g in groups.values():
+        g.sort(key=lambda i: store.order_key({"id": i["id"]}))
+    listed = {i["id"] for g in groups.values() for i in g}
+    always = [r for r in store.load_rules(paths) if r.get("status") in ("active", "stale")
+              and (r.get("scope") or {}).get("always") and r["id"] not in listed]
+    return {"session": sid, "started": data.get("started"), "found": bool(data), **groups,
+            "session_only": state.session_rules(paths, sid), "always_on_not_listed": len(always)}
+
+
+def cmd_why(args, paths, gate):
+    """`sayonce why`: the rules Claude was shown or held to in a session, with who, when and why."""
+    if args.session and args.previous:
+        raise store.UsageError("give --session or --previous, not both")
+    current = store.session_id()
+    if args.previous:
+        sid = state.previous_session(paths, current)
+        if not sid:
+            raise store.UsageError("no earlier session record of yours (they're kept %d days)"
+                                   % SESSION_RETENTION_DAYS)
+    else:
+        sid = args.session or current
+    if not sid:
+        raise store.UsageError("no session: run it inside a Claude Code session, or give --session ID "
+                               "or --previous")
+    report = why_report(paths, sid)
+    if args.json:
+        print(gate.scrub(json.dumps(report, ensure_ascii=False))[0])
+        return EXIT_OK
+    which = "your previous session" if args.previous else ("this session" if sid == current else "session %s" % sid)
+    out = []
+    if not report["found"]:
+        out.append("sayonce: no record of %s (session records are kept %d days)" % (which, SESSION_RETENTION_DAYS))
+    elif not (report["held_to"] or report["shown"] or report["ended"] or report["session_only"]):
+        out.append("sayonce: no project rules came up in %s" % which)
+    else:
+        out.append("sayonce: project rules in %s%s" % (which, " (started %s)" % report["started"][:16].replace("T", " ")
+                                                       if report.get("started") else ""))
+    for key, title in (("held_to", "Held to"), ("shown", "Shown"), ("ended", "Ended")):
+        if report[key]:
+            out.append("%s:" % title)
+            for i in report[key]:
+                tail = (" Ended because: %s." % render._sentence(i["ended_because"]).rstrip(".")
+                        if i.get("ended_because") else "")
+                out.append("- %s \"%s\": %s.%s Why: %s (%s, %s)" % (
+                    i["id"], render._sentence(i["text"]).rstrip("."), i["summary"], tail,
+                    render._sentence(i["why"]), i["who"], i["when"]))
+    if report["session_only"]:
+        out.append("This session only:")
+        out.extend("- %s \"%s\" Why: %s" % (r["id"], render._sentence(r["text"]).rstrip("."), render._sentence(r["why"]))
+                   for r in report["session_only"])
+    if report["always_on_not_listed"]:
+        n = report["always_on_not_listed"]
+        out.append("Always in context: %d other %s everywhere (`sayonce list`)."
+                   % (n, "rule that applies" if n == 1 else "rules that apply"))
+    _print("\n".join(out))
+    return EXIT_OK
+
+
 def cmd_keep(args, paths, gate):
     """Keep a rule that wasn't seen lately (9a): not suggested again for N of your sessions.
     Local to you: no history in the committed rule (9a Q3)."""
@@ -596,6 +705,12 @@ def build_parser():
                     help="leave this file or folder out of the comparison (the check's own files)")
     sn.add_argument("--json", action="store_true")
     sn.set_defaults(func=cmd_snapshot)
+
+    w = sub.add_parser("why", help="the rules Claude was shown or held to in a session, with who, when and why")
+    w.add_argument("--session", metavar="ID", help="another of your sessions (records are kept 7 days)")
+    w.add_argument("--previous", action="store_true", help="the session before this one")
+    w.add_argument("--json", action="store_true")
+    w.set_defaults(func=cmd_why)
 
     k = sub.add_parser("keep", help="keep a rule suggested as not seen lately (yours only)")
     k.add_argument("id")

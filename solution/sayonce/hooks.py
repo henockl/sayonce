@@ -110,6 +110,8 @@ def session_start(data, ctx):
     count = len([r for r in rules if r.get("status") in ("active", "stale")])
     from . import cli as C
     items = C.notice_items(report) if report else []
+    if sid and report and report["ended"]:
+        state.note_event(paths, sid, gate, [r["id"] for r, _ in report["ended"]], "ended")
     unused = []
     try:
         if usage.count_session(paths, gate, sid, rules):
@@ -220,7 +222,7 @@ def _deny(reason):
                                    "permissionDecisionReason": reason}}
 
 
-CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep", "link", "snapshot")
+CLI_SUBCOMMANDS = ("remember", "end", "list", "show", "check", "block", "undo", "dismiss", "review", "keep", "link", "snapshot", "why")
 _OUTSIDE_QUOTES_BAD = set(";&|<>()`$\n\r")
 _IN_DOUBLE_BAD = set("`$\n\r")
 
@@ -302,6 +304,15 @@ def _pause_lines(items, room):
     return lines, ids
 
 
+def _events(ctx, sid, items, what, tool, shown_ids=None):
+    """Events for `sayonce why` (9c): items are (rule, where, ...) tuples; `where` is a file or None."""
+    for item in items:
+        rec, where = item[0], item[1] if len(item) > 1 else None
+        if shown_ids is None or rec["id"] in shown_ids:
+            state.note_event(ctx.paths, sid, ctx.gate, [rec["id"]], what, tool,
+                             where if isinstance(where, str) else None)
+
+
 def guard_tool_call(ctx, data, scoped, before, retry):
     """Job 6's ladder, then job 3's one-time pause for scoped rules not yet shown, as ONE
     output (approach 7.4). `scoped` is [(rule, where)] from the scope match."""
@@ -314,6 +325,12 @@ def guard_tool_call(ctx, data, scoped, before, retry):
                                  if r["id"] not in handled and r["id"] not in shown]
     if not sid:
         pauses = []
+    else:
+        tool = data.get("tool_name")
+        _events(ctx, sid, verdict["deny"], "blocked", tool)
+        _events(ctx, sid, verdict["remind"], "reminded", tool)
+        _events(ctx, sid, verdict["overridden"], "overridden", tool)
+        _events(ctx, sid, [(r, None) for r, _ in verdict["ended"]], "ended", tool)
     notes = (["sayonce: %s ended: %s.%s" % (r["id"], why, render.project_check_note(r)) for r, why in verdict["ended"]]
              + [enforce.override_line(r, w) for r, w in verdict["overridden"]]
              + [enforce.remind_line(r, w, n) for r, w, n in verdict["remind"]])
@@ -329,6 +346,7 @@ def guard_tool_call(ctx, data, scoped, before, retry):
             extra = ["Also, before this %s, these project rules apply:" % before] + extra
             state.mark_shown(ctx.paths, sid, ctx.gate, ids)
             usage.note(ctx.paths, ctx.gate, sid, [r for r, _ in pauses if r["id"] in ids], "delivered")
+            _events(ctx, sid, pauses, "paused", data.get("tool_name"), set(ids))
         out = _deny("\n".join([head] + blocks + extra + [tail]))
     elif pauses:
         head = "sayonce: before this %s, project rules apply:" % before
@@ -337,6 +355,7 @@ def guard_tool_call(ctx, data, scoped, before, retry):
         lines, ids = _pause_lines(pauses, room)
         state.mark_shown(ctx.paths, sid, ctx.gate, ids)
         usage.note(ctx.paths, ctx.gate, sid, [r for r, _ in pauses if r["id"] in ids], "delivered")
+        _events(ctx, sid, pauses, "paused", data.get("tool_name"), set(ids))
         out = _deny("\n".join([head] + lines + [tail]))
     elif notes:
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -413,6 +432,7 @@ def instructions_loaded(data, ctx):
     if ids:
         state.mark_shown(ctx.paths, sid, ctx.gate, ids)
         usage.note_ids(ctx.paths, ctx.gate, sid, ids, "delivered")
+        state.note_event(ctx.paths, sid, ctx.gate, ids, "loaded")
     return None
 
 
@@ -436,6 +456,7 @@ def correction(ctx, sid, prompt, found):
                 "kept rule, follow it and name its id; if it isn't kept yet, record it."), None, False
     count, escalated = enforce.breach_and_escalate(ctx.paths, ctx.gate, rec)
     usage.note(ctx.paths, ctx.gate, sid, [rec], "breached")
+    state.note_event(ctx.paths, sid, ctx.gate, [rec["id"]], "corrected")
     line = ("sayonce: the user says %s was broken again; counted as a breach (%d so far)%s. Follow it: %s"
             % (rec["id"], count, ", and it is now blocked" if escalated else "", enforce._body(rec)))
     msg = ("sayonce: %s is now blocked after %d breaches." % (rec["id"], count)) if escalated else None
@@ -457,6 +478,7 @@ def keyword_rules(ctx, sid, prompt):
         return []
     state.mark_shown(ctx.paths, sid, ctx.gate, [r["id"] for r in found])
     usage.note(ctx.paths, ctx.gate, sid, found, "delivered")
+    state.note_event(ctx.paths, sid, ctx.gate, [r["id"] for r in found], "keyword")
     return ["sayonce: a project rule applies to this task: %s (%s)" % (render.rule_line(r)[2:].rsplit(" (", 1)[0], r["id"])
             for r in found]
 
@@ -580,6 +602,7 @@ def post_tool_use(data, ctx):
         if news:
             lines.extend("sayonce: " + n for n in news)
             ids = [r["id"] for r, _ in report["ended"]]
+            state.note_event(ctx.paths, sid, ctx.gate, ids, "ended", "Bash")
             stale = report["newly_stale"]
             msg = "sayonce:" + (" ended: " + ", ".join(ids) if ids else "") + (" · stale: " + ", ".join(stale) if stale else "")
     if not lines and not msg:
