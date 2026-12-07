@@ -13,7 +13,7 @@ import sys
 from . import EXIT_CHANGED, EXIT_OK, EXIT_OVERLAP, EXIT_SECRET, EXIT_USAGE, PLACEHOLDER, SESSION_RETENTION_DAYS
 from . import UNUSED_AFTER_SESSIONS, VERSION
 from . import GIT_END_TYPES
-from . import changes, conditions, instructions, match, project, render, snapshot, state, store, usage
+from . import changes, conditions, replay, instructions, match, project, render, snapshot, state, store, usage
 from .redact import Gate, SecretRefused
 
 
@@ -323,7 +323,8 @@ def cmd_undo(args, paths, gate):
     done = store.undo(paths, gate, args.who or project.git_user_name(paths.root))
     render.render_all(paths, gate)
     what = {"created": "recording undone", "superseded": "restored", "merged": "previous wording restored",
-            "ended": "restored", "escalated": "block removed"}
+            "ended": "restored", "escalated": "block removed",
+            "replay_prompt": "previous replay request restored", "replayed": "replay result removed"}
     lines = ["%s: %s" % (i, what.get(op, "%s undone" % op)) for i, op in done]
     _emit(args, _marker("undone", done[-1][0]), lines, {"undone": [{"id": i, "op": op} for i, op in done]})
     return EXIT_OK
@@ -576,6 +577,43 @@ def cmd_changes(args, paths, gate):
     return EXIT_OK
 
 
+def cmd_replay(args, paths, gate):
+    """Replay a rule with a check (10b): --show, --set-prompt, or run it."""
+    rec = store.get_rule(paths, args.id)
+    if not rec:
+        raise store.UsageError("no rule %s" % args.id)
+    who = args.who or project.git_user_name(paths.root)
+    if args.set_prompt is not None:
+        rec = replay.set_prompt(paths, args.id, args.set_prompt, gate, who)
+        _emit(args, _marker("replay_prompt", rec["id"]), ["request: %s" % rec["replay"]["prompt"]],
+              {"rule": rec["id"], "prompt": rec["replay"]["prompt"]})
+        return EXIT_OK
+    if args.show:
+        info = replay.describe(rec)
+        if args.json:
+            print(gate.scrub(json.dumps(info, ensure_ascii=False))[0])
+            return EXIT_OK if info["measurable"] else EXIT_USAGE
+        lines = ["%s: %s" % (rec["id"], render.rule_line(rec)[2:]),
+                 "check: %s %s" % (info["check"]["kind"], info["check"]["pattern"]) if info["check"]["kind"] else "check: none"]
+        if not info["measurable"]:
+            lines.append("can't be measured: %s" % info["why_not"])
+        lines.append("request: %s" % (info["prompt"] or "none yet (set one with --set-prompt)"))
+        if info["last"]:
+            lines.append(replay.replay_line(info["last"]))
+        _print("\n".join(lines))
+        return EXIT_OK if info["measurable"] else EXIT_USAGE
+    rep = replay.run_replay(paths, gate, args.id, args.runs, who, hooks_plugin_root())
+    if args.json:
+        print(gate.scrub(json.dumps(rep, ensure_ascii=False))[0])
+    else:
+        _print(replay.summary(rep))
+    return EXIT_OK
+
+
+def hooks_plugin_root():
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def cmd_keep(args, paths, gate):
     """Keep a rule that wasn't seen lately (9a): not suggested again for N of your sessions.
     Local to you: no history in the committed rule (9a Q3)."""
@@ -611,6 +649,10 @@ def cmd_show(args, paths, gate):
         print("project check: %s (%s), linked by %s on %s" % (c["path"], c["kind"], c.get("by"), (c.get("at") or "")[:10]))
     if rec.get("quote"):
         print("said: \"%s\"" % rec["quote"])
+    if replay.stored_prompt(rec):
+        print("replay request: %s" % replay.stored_prompt(rec))
+    if replay.last_replay(rec):
+        print(replay.replay_line(replay.last_replay(rec)))
     for h in rec.get("history") or []:
         extra = (": " + h["because"]) if h.get("because") else ""
         if h.get("replaced_by"):
@@ -722,6 +764,16 @@ def build_parser():
     w.add_argument("--json", action="store_true")
     w.set_defaults(func=cmd_why)
 
+    rp = sub.add_parser("replay", help="measure whether a rule with a check changes what Claude does")
+    rp.add_argument("id")
+    g = rp.add_mutually_exclusive_group()
+    g.add_argument("--show", action="store_true", help="the rule, its check and its stored request")
+    g.add_argument("--set-prompt", metavar="TEXT", help="store the request the replay runs")
+    rp.add_argument("--runs", type=int, default=1, help="runs a side, 1 to %d (default 1)" % replay.MAX_RUNS)
+    rp.add_argument("--who")
+    rp.add_argument("--json", action="store_true")
+    rp.set_defaults(func=cmd_replay)
+
     ch = sub.add_parser("changes", help="rule changes on this branch, as Markdown for a PR description")
     ch.add_argument("--since", required=True, metavar="REF", help="compared from where this branch left REF")
     ch.add_argument("--worktree", action="store_true", help="include uncommitted rule changes")
@@ -742,6 +794,17 @@ def build_parser():
     return p
 
 
+def _held(paths, gate):
+    """A refused `remember` is handled for this turn (10a). Never fails the command."""
+    sid = store.session_id()
+    if not sid:
+        return
+    try:
+        state.mark_held(paths, sid, gate)
+    except Exception as exc:  # noqa: BLE001
+        state.log_error(paths, gate, "remember", exc)
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.cmd is None:
@@ -757,11 +820,16 @@ def main(argv=None):
     global _OUT_GATE
     _OUT_GATE = gate
     try:
-        return args.func(args, paths, gate)
+        code = args.func(args, paths, gate)
+        if args.cmd == "remember" and code == EXIT_OVERLAP:
+            _held(paths, gate)
+        return code
     except store.UsageError as exc:
         # Messages may quote the caller's input: they pass the secret gate like everything else.
         print("sayonce: %s" % gate.scrub(str(exc))[0], file=sys.stderr)
         return EXIT_USAGE
     except SecretRefused as exc:
         print("sayonce: %s; nothing was written" % exc, file=sys.stderr)
+        if args.cmd == "remember":
+            _held(paths, gate)
         return EXIT_SECRET

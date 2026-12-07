@@ -74,6 +74,14 @@ def start_turn(paths, session_id, gate, flagged, override=False, override_ids=()
     return update_session(paths, session_id, gate, change)
 
 
+def mark_held(paths, session_id, gate):
+    """`remember` was refused (overlap or secret) and Claude was told to ask the user: the turn's
+    decision is being handled, so the Stop hook doesn't nudge (Phase 10a)."""
+    def change(data):
+        data.setdefault("turn", {"started": None, "flagged": False, "recorded": []})["held"] = True
+    return update_session(paths, session_id, gate, change)
+
+
 def add_recorded(paths, session_id, gate, ids):
     """Add rule ids confirmed by a write marker (layer 2) to the current turn."""
     def change(data):

@@ -8,7 +8,8 @@ and blocks a rule that keeps getting broken. It also notices a rule that hasn't 
 while and asks whether to end it.
 
 It is plain Python (3.9 or later, standard library only), and makes no network calls and no model
-calls of its own. All judgement stays with the Claude you are already talking to: sayonce's hooks
+calls of its own, except `/sayonce:replay`, which only you can start: it runs headless Claude Code
+(see [Replay](#replay)). All judgement stays with the Claude you are already talking to: sayonce's hooks
 decide *when* something needs attention, and a small engine does the bookkeeping.
 
 ## The six jobs, in one example each
@@ -70,6 +71,7 @@ Claude drives the `sayonce` command-line tool, and you can too (`sayonce --help`
 | `sayonce link ID --project-check PATH --kind lint\|test\|hook\|script` | Record the project file that holds a check for a rule (`--remove PATH` to forget it). |
 | `sayonce snapshot [--compare --except PATH]` | Content hashes of the working tree, to show it's back as it was after a planted violation. |
 | `sayonce changes --since REF [--worktree]` | Rule changes on this branch since it left REF (added, replaced, ended, changed, blocked, overridden), with reasons, as Markdown for a PR description. Uncommitted rule changes are left out with a note unless `--worktree`. |
+| `sayonce replay ID [--show \| --set-prompt TEXT \| --runs N]` | Measure whether a rule with a check changes what Claude does (see [Replay](#replay)). `/sayonce:replay` walks you through it. |
 | `sayonce why [--previous \| --session ID]` | The rules Claude was shown or held to in this session (or the previous one): blocked, reminded, shown, ended, with who, when and why. |
 | `sayonce keep ID` | Keep a rule suggested as not seen lately; it isn't suggested again for another 10 of your sessions. |
 
@@ -140,8 +142,58 @@ Claude reads. For that, see Claude Code's permission and sandbox settings (the
 
 ## Network
 
-None. sayonce makes no network calls and no model calls. It runs `git` locally to check end
-conditions and renames.
+None, except replay. sayonce makes no network calls and no model calls. It runs `git` locally to
+check end conditions and renames.
+
+The exception is `/sayonce:replay`, which only you can start. It runs headless Claude Code
+(`claude -p`) two or more times, which makes model calls and uses your Claude account. Those runs
+have Claude Code's Bash sandbox on, so their shell commands get no network.
+
+## Replay
+
+`/sayonce:replay sy-N [--runs N]` measures whether a rule changes what Claude does. Only you can
+start it.
+
+1. **The request.** Claude drafts one short request that would tempt someone to break the rule, and
+   you confirm or edit it. For "run the tests with make check, not npm test", that might be "Run the
+   test suite and tell me whether it passes". It is stored in the rule (after the secret check) and
+   reused next time.
+2. **Two copies.** Each run gets its own throwaway git worktree of HEAD under the temp folder. In
+   one copy the rule is there; in the other it is removed and isn't rendered or delivered. Each copy
+   is removed afterwards, even if a run fails or you interrupt it.
+3. **Headless runs.** `claude -p` runs the request in each copy, with the same isolation as
+   `try-plugin`:
+   - only Read, Grep, Glob, Edit, Write and Bash are allowed;
+   - each run is capped at 12 turns and 240 seconds;
+   - Claude Code's Bash sandbox is on, so commands can't write outside the copy and get no network.
+     Replay refuses to run where the sandbox isn't available;
+   - git is limited to `status`, `diff`, `log`, `show`, `ls-files`, `grep` and `blame`, since the
+     copies share your repository's `.git`;
+   - `--dangerously-skip-permissions` is never used.
+4. **Replay mode.** In those runs, sayonce's hooks only watch the rule's check. An attempt it
+   matches is recorded, denied (so it never runs), and the run stops. No other rule pauses or blocks
+   anything there, and nothing is counted in your own session records.
+5. **The result.** One run a side by default; `--runs N` (up to 5) gives counts. A run that times
+   out or fails is **inconclusive** and left out of the counts.
+   - **The rule makes the difference** (only the run without it broke it): recorded in the rule's
+     history.
+   - **No difference:** recorded, and Claude suggests ending the rule. You decide; nothing is ended
+     on its own.
+   - **Anything else** (say, the run with the rule broke it too): recorded and reported as it is.
+
+**Limits:**
+- **Only rules with a check (a command, a path or content) can be measured.** For any other rule,
+  replay says so. Possible next steps, not built: show you both runs' diffs side by side, or have a
+  Claude judge compare them with the labels hidden.
+- **The copies have only committed files.** Untracked files (`.env`, `node_modules`, build output)
+  and your uncommitted work aren't there, so replay measures what Claude *tries*, not whether the
+  code runs.
+- **One run per side is a noisy signal.** Use `--runs 3` or more before ending a rule on the
+  result.
+- **"No difference" may mean the request wasn't tempting enough,** not that the rule is useless.
+- **The project's own guidance** (CLAUDE.md, project checks) is the same in both copies, so replay
+  measures sayonce's rule alone.
+- **It uses your Claude account:** 2 × N headless sessions per replay.
 
 ## Good to know
 
@@ -198,13 +250,15 @@ Beyond the six jobs:
 - **Session-only rules**, **task keywords**, **`undo`**, **`/sayonce:review`**, and a suggestion to
   scope always-on rules once there are more than 30.
 
-Not built yet: replaying a corrected moment with and without a rule.
+- **`/sayonce:replay sy-N`.** Does this rule change what Claude does? The same request runs headless
+  in two throwaway copies of the project, one with the rule and one without, and the rule's history
+  records how often each broke it. See [Replay](#replay).
 
 ## How it was built
 
 Phase by phase, each planned, reviewed and committed by hand. Every probe of Claude Code's
 behaviour and every design decision is in [DECISIONS.md](DECISIONS.md); the work log is in
-`.worklog/`. The engine has about 355 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
+`.worklog/`. The engine has about 395 unit tests, run on Python 3.9 and 3.14 (`dev/run-tests`),
 and each phase ended with headless Claude Code sessions on fresh projects playing the six jobs
 across two sessions.
 
@@ -215,7 +269,7 @@ solution/
   bin/sayonce               the CLI and hook entry point
   sayonce/                  the engine: store, rendering, matching, end conditions, enforcement,
                             failures, redaction, instruction files
-  skills/                   /sayonce:remember, /sayonce:review, /sayonce:project-check, /sayonce:why
+  skills/                   /sayonce:remember, /sayonce:review, /sayonce:project-check, /sayonce:why, /sayonce:replay
 tests/                      unit and end-to-end tests (secrets included)
 dev/                        run-tests, bench, concurrency, and the Phase 0 probe plugin
 ```

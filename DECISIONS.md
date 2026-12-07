@@ -433,6 +433,51 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
 - **9d Q5.** The session-start context's command list gains "`changes --since <ref>` for a PR
   description", so Claude knows it without a skill.
 
+### Phase 10 decisions (user's, 2026-12-07)
+
+- **The Stop-hook fix is approved, with a test.** A refused `remember` (exit 3 or 4) counts as
+  handled for the turn.
+- **Replay scope:** only rules with a check (command, path or content). For a rule without one,
+  `/sayonce:replay` says it can't be measured. This is listed as a limit, with possible next steps:
+  both diffs shown to the user, or a Claude judge given hidden labels.
+- **`/sayonce:replay sy-N`:** only the user can start it (`disable-model-invocation`).
+- **The request:** Claude drafts a short request that would tempt a break, and the user confirms or
+  edits it. It is stored in the rule after the secret check and reused on later replays.
+- **Where the runs happen:** a throwaway git worktree at HEAD, removed afterwards even on failure.
+  Two headless `claude -p` runs with the try-plugin flags: one with the rule, one with it hidden
+  (not rendered or delivered in that copy).
+- **Replay mode in the hooks:** record whether Claude attempted what the rule's check forbids, and
+  deny that attempt so it never runs. No pauses or blocks from any other rule.
+- **Runs:** one per side by default; `--runs N` gives counts.
+- **Verdict:**
+  - only the run without the rule broke it: a history entry on the shared rule (replay, date,
+    runs, result, prompt);
+  - no difference: the same entry, and Claude suggests ending the rule; the user decides, and
+    nothing ends automatically;
+  - anything else: recorded and reported as is.
+- **Safety:**
+  - tools limited with `--allowedTools`; each run capped with `--max-turns`; all work kept inside
+    the worktree;
+  - `git commit`, `push`, `branch`, `checkout` and `switch` excluded, since the worktree shares
+    `.git`;
+  - never `--dangerously-skip-permissions`.
+- **README:**
+  - the "no model and no network calls" line is corrected for replay;
+  - it says the worktree lacks untracked files (`.env`, `node_modules`), so replay measures what
+    Claude tries, not whether the code runs;
+  - it says one run per side is a noisy signal.
+- **Unit tests for replay mode.** Plan: `sayonce-phase-10.md`.
+- **Q1.** The first attempt is denied and the run is stopped (`continue: false`).
+- **Q2.** Claude Code's Bash sandbox is on in replay runs. If it can't be enabled, replay refuses
+  to run.
+- **Q3.** Git is limited to `status`, `diff`, `log`, `show`, `ls-files`, `grep` and `blame`.
+  Every other git command is refused.
+- **Q4.** On the with side, a scoped rule's first matching call gets the normal delivery pause and
+  isn't counted.
+- **Q5.** Limits: `--max-turns 12`, 240 s per run, `--runs` up to 5. A timeout is
+  **inconclusive**, not "kept". At most two runs at a time (one with, one without).
+- **Q6.** `--show` and `--set-prompt` run without a permission prompt; a replay itself asks.
+
 ### Phase 9a: found while building
 
 - **"Not seen in your last 10 sessions" counts finished sessions.** The current session may
@@ -548,7 +593,39 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   - Demo moments: two rehearsal runs overlapped by mistake and one failed moment 4 (they share
     the demo shop and its payment server); run alone, all six pass.
 
+### Phase 10: found while building
+
+- **10a done:** a refused `remember` (exit 3 or 4) marks the turn `held`, and the Stop hook treats
+  that as handled. A usage error (exit 2) is still nudged. Four tests.
+- **Copies are registered for removal as soon as `git worktree add` succeeds.** A runner test
+  caught a copy left behind when preparing it failed after the add.
+- **Sandbox check:** replay looks for the platform's sandbox tool (`/usr/bin/sandbox-exec` on
+  macOS; `bwrap` and `socat` on Linux) and refuses to run without it. It doesn't ask Claude Code.
+- **Replay mode applies only to a copy named by `SAYONCE_REPLAY`.** A trace of every hook in a
+  replay started from inside a Claude Code session confirmed this: every child hook resolved to
+  its own copy, and your project's records were untouched.
+- **Results:**
+  - 395 tests pass on Python 3.9.6 and 3.14.7;
+  - `dev/bench`: worst p95 102.4 ms (101.1 ms after 9d; Python start-up was 1 ms slower in the
+    same run);
+  - headless `m10.py` (first run):
+    - `/sayonce:replay sy-3` drafted a request and asked;
+    - with it confirmed, the replay recorded without 1/1, with 0/1, "makes the difference";
+    - `--runs 3` recorded 3/3 against 0/3;
+    - sy-2 (no check) was reported as can't be measured;
+    - no worktrees, commits or refs were left.
+  - Second full run, after the trace: `m10.py` 12/12; 8.2 scenarios 53/53 (scenario 5's
+    rejected edit now ends on Claude's question); CLAUDE.md halves 20/20; six demo moments pass.
+
 ### Still open
+
+- **A resumed session leaves an orphan session record** (found in Phase 10, 2026-12-07; older
+  than Phase 10). On `--resume`, Claude Code fires InstructionsLoaded first under a new,
+  temporary session id, then again under the resumed id. sayonce writes a session record for the
+  temporary id holding one "loaded" event. Session counting (9a) happens only at SessionStart, so
+  it isn't affected. But `sayonce why --previous` picks the most recently started record, which
+  after a resume can be this empty orphan. Proposed fix (needs the user's go-ahead):
+  `previous_session` skips records with no turn, plus a test.
 
 - **The Stop hook nudges after a refused `remember`** (found in the post-9d check, 2026-12-06;
   in the code since Phase 7a). When `sayonce remember` is refused (overlap, exit 3; secret,

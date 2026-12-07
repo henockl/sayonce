@@ -270,6 +270,8 @@ def is_plain_cli_call(command, cli):
     head = words[0]
     if head != "sayonce" and os.path.realpath(head) != os.path.realpath(cli):
         return False
+    if words[1] == "replay":  # showing or setting the request is plain; a replay itself asks (10b Q6)
+        return any(w in ("--show", "--set-prompt") or w.startswith("--set-prompt=") for w in words[2:])
     return words[1] in CLI_SUBCOMMANDS
 
 
@@ -635,8 +637,8 @@ STOP_REASON = ("sayonce: this turn had what looks like a lasting project decisio
 
 
 def recorded_this_turn(paths, sid, turn):
-    if turn.get("recorded"):
-        return True  # layer 2
+    if turn.get("recorded") or turn.get("held"):
+        return True  # layer 2, or a refused `remember` that Claude was told to take to the user
     started = turn.get("started") or ""
     for rec in store.load_rules(paths, include_archive=True):  # layer 1
         for h in rec.get("history") or []:
@@ -677,7 +679,11 @@ def run(event, stdin=None, stdout=None, env=None):
         if handler is None:
             return 0
         ctx = Context(project.hook_root(data, env), env)
-        out = handler(data, ctx)
+        cfg = None
+        if env.get("SAYONCE_REPLAY"):  # replay mode (10b): only inside a replay's own copy
+            from . import replay
+            cfg = replay.config_for(ctx.root, env)
+        out = replay.hook(event, data, ctx, cfg) if cfg else handler(data, ctx)
         if out:
             stdout.write(json.dumps(out))
     except Exception as exc:  # never break the session
