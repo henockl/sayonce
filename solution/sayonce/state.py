@@ -107,6 +107,45 @@ def prune(paths, days=SESSION_RETENTION_DAYS, now=None):
     return removed
 
 
+EMPTY_GRACE_SECONDS = 60
+
+
+def had_turn(data):
+    """True once a prompt was submitted in this session (a turn was started)."""
+    return bool(int(data.get("turn_no") or 0))
+
+
+def is_empty(data):
+    """A record no session really used: no turn, no SessionStart, no session-only rule. On
+    `--resume`, Claude Code fires InstructionsLoaded under a temporary session id first, which
+    leaves such a record behind (found in Phase 10)."""
+    return not had_turn(data) and not data.get("source") and not data.get("session_rules")
+
+
+def prune_empty(paths, current=None, now=None):
+    """Delete empty session records other than `current`, once they are a minute old (a session
+    that is just starting gets InstructionsLoaded before SessionStart). Returns how many."""
+    cutoff = (now or time.time()) - EMPTY_GRACE_SECONDS
+    removed = 0
+    if not os.path.isdir(paths.sessions):
+        return 0
+    for name in os.listdir(paths.sessions):
+        path = os.path.join(paths.sessions, name)
+        if not name.endswith(".json") or name[:-5] == current:
+            continue
+        try:
+            if os.path.getmtime(path) >= cutoff:
+                continue
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and is_empty(data):
+            store.remove(paths, path)
+            removed += 1
+    return removed
+
+
 def log_error(paths, gate, event, exc):
     """Record that a handler failed: time, event and exception type only, never the input."""
     try:
@@ -328,8 +367,8 @@ def previous_session(paths, current=None):
         except (OSError, ValueError):
             continue
         sid = data.get("session_id")
-        if not sid or sid == current:
-            continue
+        if not sid or sid == current or not had_turn(data):
+            continue  # a record that never had a turn isn't a session the user worked in
         key = data.get("started") or ""
         if best is None or key > best[0]:
             best = (key, sid)

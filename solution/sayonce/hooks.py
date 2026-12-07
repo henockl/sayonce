@@ -91,6 +91,7 @@ def session_start(data, ctx):
         except (OSError, SecretRefused) as exc:
             state.log_error(paths, gate, "SessionStart.env", exc)
     state.prune(paths)
+    state.prune_empty(paths, sid)
     if sid:
         state.touch_session(paths, sid, gate, source=data.get("source"))
         if data.get("source") == "compact":

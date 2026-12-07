@@ -617,24 +617,55 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   - Second full run, after the trace: `m10.py` 12/12; 8.2 scenarios 53/53 (scenario 5's
     rejected edit now ends on Claude's question); CLAUDE.md halves 20/20; six demo moments pass.
 
+### Resumed sessions (user's go-ahead, 2026-12-07)
+
+- **The ids were probed.** After `--resume`, `SAYONCE_SESSION_ID` and `CLAUDE_CODE_SESSION_ID` in
+  Bash both equal the real, resumed session id. The temporary id that Claude Code gives
+  InstructionsLoaded on a resume appears only in the orphan record: sayonce exports the id at
+  SessionStart, which runs under the real id. No change was needed; a test pins it.
+- **`--previous` skips records that never had a turn.** These are records the user never worked
+  in.
+- **Empty records are deleted at SessionStart.** A record is empty when it has no turn, no
+  SessionStart and no session-only rule. Deletion skips the starting session itself and anything
+  under a minute old: on a fresh start, InstructionsLoaded fires before SessionStart, so a session
+  that is just starting looks empty for a moment.
+- **Tests:** four new ones in `test_why.py`:
+  - `--previous` skips a turnless record;
+  - empty records are deleted, with the grace minute and the current session kept;
+  - a record holding a session-only rule is kept;
+  - the real id is exported and wins.
+
+### Video (user's decisions, 2026-12-07)
+
+- **Script v2:** 10 clips, about 176 s, extensions shown where they would come up anyway. Plan:
+  `sayonce-video-plan.md`.
+- **Q1.** A replay clip (16 s) is in.
+- **Q2.** One run a side on camera, with a caption naming `--runs 3`.
+- **Q3.** Claude drafts the replay request on camera, and the user confirms it.
+- **Q4.** The demo shop's state 6 commits `.claude/` at the end, since replay copies HEAD.
+- **Q5.** The rule not seen in 10 sessions (clip 2) is about the seed script.
+- Moments 0–8 stay on `main`, because the "merged" end condition needs a merge into the default
+  branch. Only the close (state 9) puts the week's rules on a `this-week` branch.
+
+### Video: found while building
+
+- **Clip 2 plays 10 earlier sessions, not 11.** With 11, the rule was already suggested in the
+  11th played session, and a suggestion only comes back after 10 more sessions, so it didn't
+  appear on camera.
+- **The project check for a command rule needs "Run it anyway." on camera.** To show the new
+  `test` script working, Claude has to run `npm test`, which sy-3 blocks, so the skill asks the
+  user for a one-time override. My first rehearsal answered "Yes, make that change." instead.
+- **The close (state 9)** is built on its own branch history; moments 0–8 stay on `main`.
+- **Results:** `rehearse.py`, clips 1–9, passed twice in a row.
+- **Candidates for small sayonce fixes (not made; each needs the user's go-ahead):**
+  - `sayonce changes` lists a rule added already blocked under "Added" as "forbids the command",
+    without saying it is blocked. Claude's PR description inferred it; the tool's own line doesn't
+    say so.
+  - `sayonce why` describes an always-on rule loaded at each start or resume as "loaded with a
+    matching file (turns 0, 1, 2)". It's accurate, but noisy and oddly worded for a rule that
+    applies everywhere.
+
 ### Still open
-
-- **A resumed session leaves an orphan session record** (found in Phase 10, 2026-12-07; older
-  than Phase 10). On `--resume`, Claude Code fires InstructionsLoaded first under a new,
-  temporary session id, then again under the resumed id. sayonce writes a session record for the
-  temporary id holding one "loaded" event. Session counting (9a) happens only at SessionStart, so
-  it isn't affected. But `sayonce why --previous` picks the most recently started record, which
-  after a resume can be this empty orphan. Proposed fix (needs the user's go-ahead):
-  `previous_session` skips records with no turn, plus a test.
-
-- **The Stop hook nudges after a refused `remember`** (found in the post-9d check, 2026-12-06;
-  in the code since Phase 7a). When `sayonce remember` is refused (overlap, exit 3; secret,
-  exit 4), nothing is marked as handled for the turn, so the Stop hook tells Claude to record the
-  decision. In scenario 5 (CLAUDE.md edit rejected), Claude had already asked "Which should
-  stand?". The nudge made it write one more message, and an interactive user also sees a "stop
-  hook problem" notice. The outcome was still right: nothing recorded, CLAUDE.md unchanged.
-  Proposed fix (needs the user's go-ahead): an exit-3 or exit-4 `remember` marks the turn as
-  handled, plus a test.
 
 - U7 (interactive prompt), U13 (CLAUDE.md diff prompt) and U20 (trust dialog) need the
   interactive check in `../sayonce-probe-projects/p2`. None of them blocks Phase 1.

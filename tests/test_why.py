@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import subprocess
 
 from helpers import ProjectCase, canaries, clean_env
 from sayonce import hooks, state, store
@@ -173,3 +174,84 @@ class WhyTest(ProjectCase):
     def test_plain_call(self):
         for cmd in ("sayonce why", "sayonce why --previous", "sayonce why --session abc --json"):
             self.assertTrue(hooks.is_plain_cli_call(cmd, "/nowhere/sayonce"), cmd)
+
+
+class ResumeOrphanTest(ProjectCase):
+    """On --resume, Claude Code fires InstructionsLoaded under a temporary session id first. The
+    record it leaves must not become `--previous`, is deleted at a later session start, and the
+    id exported for Bash is the real one."""
+
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+        self.remember("Run the tests with make check, not npm test", "make starts the test database",
+                      "--check-command", "npm test")                                         # sy-1, always-on
+        self.paths = store.Paths(self.root)
+        self.rendered = os.path.join(self.root, ".claude", "rules", "sayonce.md")
+
+    def loaded(self, sid):
+        self.hook("InstructionsLoaded", {"session_id": sid, "file_path": self.rendered,
+                                         "load_reason": "session_start"})
+
+    def worked_session(self, sid, started):
+        self.hook("SessionStart", {"session_id": sid, "source": "startup"})
+        self.hook("UserPromptSubmit", {"session_id": sid, "prompt": "Run npm test."})
+        self.hook("PreToolUse", {"session_id": sid, "tool_name": "Bash", "tool_input": {"command": "npm test"}})
+        path = state.session_file(self.paths, sid)
+        data = json.load(open(path))
+        data["started"] = started
+        with open(path, "w") as f:
+            json.dump(data, f)
+
+    def age(self, sid, seconds):
+        path = state.session_file(self.paths, sid)
+        os.utime(path, (os.path.getmtime(path) - seconds,) * 2)
+
+    def test_previous_skips_records_that_never_had_a_turn(self):
+        self.worked_session("s-1", "2026-12-01T09:00:00Z")
+        self.loaded("temp-1")                                     # the orphan: started later than s-1
+        self.assertTrue(os.path.exists(state.session_file(self.paths, "temp-1")))
+        self.assertEqual(state.previous_session(self.paths, "s-2"), "s-1")
+        out = self.cli("why", "--previous", env=clean_env(SAYONCE_SESSION_ID="s-2"))
+        self.assertIn("your previous session (started 2026-12-01 09:00)", out.stdout)
+        self.assertIn("sy-1", out.stdout)
+
+    def test_empty_records_deleted_at_session_start(self):
+        self.worked_session("s-1", "2026-12-01T09:00:00Z")
+        self.loaded("temp-old")
+        self.age("temp-old", 120)
+        self.loaded("temp-new")                                   # under a minute: maybe starting now
+        self.loaded("s-2")                                        # the starting session's own record
+        self.age("s-2", 120)
+        self.hook("SessionStart", {"session_id": "s-2", "source": "startup"})
+        self.assertFalse(os.path.exists(state.session_file(self.paths, "temp-old")))
+        self.assertTrue(os.path.exists(state.session_file(self.paths, "temp-new")))
+        self.assertTrue(os.path.exists(state.session_file(self.paths, "s-2")))
+        self.assertTrue(os.path.exists(state.session_file(self.paths, "s-1")))   # had turns: kept
+        self.assertEqual(json.load(open(state.session_file(self.paths, "s-2")))["source"], "startup")
+
+    def test_session_only_rule_record_kept(self):
+        self.cli("remember", "--session", "--text", "Skip the slow tests", "--why", "quick pass",
+                 env=clean_env(SAYONCE_SESSION_ID="s-9"))
+        self.age("s-9", 120)
+        self.hook("SessionStart", {"session_id": "s-2", "source": "startup"})
+        self.assertTrue(os.path.exists(state.session_file(self.paths, "s-9")))
+
+    def test_the_real_id_wins_on_resume(self):
+        """The probe (2026-12-07) found Bash sees the real id after --resume; this pins it: only
+        SessionStart exports the id, and it runs under the real one."""
+        env_file = os.path.join(self.tmp, "env.sh")
+        env = clean_env(CLAUDE_PROJECT_DIR=self.root, CLAUDE_ENV_FILE=env_file)
+        self.worked_session("real-1", "2026-12-01T09:00:00Z")
+        open(env_file, "w").close()
+        self.hook("InstructionsLoaded", {"session_id": "temp-1", "file_path": self.rendered,
+                                         "load_reason": "session_start"}, env=env)
+        self.hook("SessionStart", {"session_id": "real-1", "source": "resume"}, env=env)
+        exported = open(env_file).read()
+        self.assertNotIn("temp-1", exported)
+        self.assertIn("export SAYONCE_SESSION_ID=real-1", exported)
+        got = subprocess.run(["bash", "-c", ". %s; echo $SAYONCE_SESSION_ID" % env_file],
+                             capture_output=True, text=True).stdout.strip()
+        self.assertEqual(got, "real-1")
+        out = self.cli("why", env=clean_env(SAYONCE_SESSION_ID=got))
+        self.assertIn("sy-1", out.stdout)                         # the resumed session's own record
