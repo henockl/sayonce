@@ -69,6 +69,20 @@ class ChangesTest(ProjectCase):
         self.assertEqual(order, sorted(order))
         self.assertNotIn("Not included", text)
 
+    def test_added_already_blocked_says_blocked(self):
+        self.remember("Run e2e with make e2e, not npm run e2e", "make starts the mock payment server",
+                      "--check-command", "npm run e2e", "--distinct")                                # sy-6
+        self.cli("block", "sy-6", "--check-command", "npm run e2e")
+        self.remember("Use pnpm, not npm", "the monorepo needs workspaces", "--check-command", "npm install",
+                      "--supersedes", "sy-1")                                                        # sy-7
+        self.commit("rules")
+        text = self.changes()
+        added = text[text.index("**Added**"):]
+        self.assertIn("applies everywhere; blocked: forbids the command `npm run e2e`)", added)
+        self.assertIn("applies everywhere; forbids the command `npm install`)", added)
+        self.assertNotIn("blocked: forbids the command `npm install`", text)
+        self.assertNotIn("**Blocked**", text)  # added already blocked: said on its Added line, not twice
+
     def test_added_then_ended_or_replaced_and_undone_left_out(self):
         self.remember("Freeze the API until Friday", "release week")                                  # sy-6
         self.cli("end", "sy-6", "--because", "release went out early")

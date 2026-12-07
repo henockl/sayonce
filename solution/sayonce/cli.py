@@ -495,12 +495,19 @@ def why_report(paths, sid):
         if not rec:
             continue
         kinds = [k for k in state.EVENT_KINDS if any(e.get("what") == k for e in events)]
+        # Loaded at every start or resume because it applies everywhere: not a per-turn match. An
+        # ended rule wasn't in context all session, so it keeps its events as they are.
+        always_on = bool((rec.get("scope") or {}).get("always")) and "ended" not in kinds
+        if always_on:
+            kinds = [k for k in kinds if k != "loaded"]
+        phrases = (["always on (in context all session)"] if always_on else []) + [
+            _event_phrase(k, [e for e in events if e.get("what") == k]) for k in kinds]
         item = {"id": rule_id, "text": rec["text"], "why": rec["why"], "who": rec.get("who") or "user",
-                "when": (rec.get("when") or "")[:10], "status": rec.get("status"),
+                "when": (rec.get("when") or "")[:10], "status": rec.get("status"), "always_on": always_on,
                 "events": [{"what": k, "turns": [e.get("turn") for e in events if e.get("what") == k],
                             "files": [e["file"] for e in events if e.get("what") == k and e.get("file")]}
                            for k in kinds],
-                "summary": ", ".join(_event_phrase(k, [e for e in events if e.get("what") == k]) for k in kinds)}
+                "summary": ", ".join(phrases)}
         if "ended" in kinds:
             ended = next((h for h in reversed(rec.get("history") or []) if h.get("event") == "ended"), {})
             item["ended_because"] = ended.get("because")

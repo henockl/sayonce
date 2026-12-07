@@ -81,7 +81,8 @@ class WhyTest(ProjectCase):
         self.assertIn("sayonce: project rules in this session", text)
         held, shown = text.index("Held to:"), text.index("Shown:")
         self.assertLess(held, shown)
-        self.assertIn('- sy-2 "Run the tests with make check, not npm test": reminded once (turn 1), '
+        self.assertIn('- sy-2 "Run the tests with make check, not npm test": always on (in context all session), '
+                      'reminded once (turn 1), '
                       'blocked once (turn 2), let through by the user\'s override once (turn 3). '
                       'Why: make starts the test database. (Dana, ', text)
         self.assertIn('- sy-1 "Every handler in src/api validates its input with zod": shown before editing '
@@ -102,6 +103,45 @@ class WhyTest(ProjectCase):
         self.assertIn(("sy-2", "corrected"), whats)
         self.assertIn("counted as broken when the user said so once", self.why("s-1").stdout)
 
+    def test_always_on_rule_is_not_described_by_turn(self):
+        rendered = os.path.join(self.root, ".claude", "rules", "sayonce.md")
+        for turn, text in enumerate(("", "Run the tests", "Run npm test anyway")):
+            if turn == 0:
+                self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
+            else:
+                self.prompt("s-1", text)
+            # Claude Code loads the always-on file again at each start, resume or compaction.
+            self.hook("InstructionsLoaded", {"session_id": "s-1", "file_path": rendered, "load_reason": "session_start"})
+            if turn:
+                self.pre("s-1", "Bash", command="npm test")
+        self.assertIn(("sy-2", "loaded"), {(e["id"], e["what"]) for e in self.events("s-1")})
+        text = self.why("s-1").stdout
+        line = [l for l in text.splitlines() if l.startswith("- sy-2 ")][0]
+        self.assertIn(": always on (in context all session), ", line)
+        self.assertNotIn("loaded", line)
+        self.assertNotIn("turns 0", line)
+        self.assertIn("let through by the user's override once (turn 2)", line)
+        item = [i for i in json.loads(self.why("s-1", "--json").stdout)["held_to"] if i["id"] == "sy-2"][0]
+        self.assertTrue(item["always_on"])
+        self.assertNotIn("loaded", [e["what"] for e in item["events"]])
+
+    def test_always_on_rule_only_loaded_is_shown(self):
+        self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
+        rendered = os.path.join(self.root, ".claude", "rules", "sayonce.md")
+        self.hook("InstructionsLoaded", {"session_id": "s-1", "file_path": rendered, "load_reason": "session_start"})
+        text = self.why("s-1").stdout
+        self.assertIn('- sy-4 "Dates are ISO 8601 in every report": always on (in context all session). Why:', text)
+        self.assertLess(text.index("Shown:"), text.index("- sy-4 "))
+
+    def test_scoped_rule_still_loaded_with_a_matching_file(self):
+        self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
+        folder = os.path.join(self.root, ".claude", "rules", "sayonce")
+        rendered = os.path.join(folder, [n for n in os.listdir(folder) if n.startswith("src-api")][0])
+        self.hook("InstructionsLoaded", {"session_id": "s-1", "file_path": rendered, "load_reason": "path_glob_match"})
+        line = [l for l in self.why("s-1").stdout.splitlines() if l.startswith("- sy-1 ")][0]
+        self.assertIn(": loaded with a matching file (turn 0).", line)
+        self.assertNotIn("always on", line)
+
     def test_ended_three_ways(self):
         self.hook("SessionStart", {"session_id": "s-1", "source": "startup"})
         shutil.rmtree(os.path.join(self.root, "legacy"))
@@ -115,6 +155,7 @@ class WhyTest(ProjectCase):
         self.assertIn('- sy-5 "Never run the legacy importer": ended at the start of the session. '
                       'Ended because: legacy no longer exists.', text)
         self.assertIn("Always in context: 1 other rule that applies everywhere", text)
+        self.assertNotIn("always on", text)  # an ended rule wasn't in context all session
 
     def test_ended_at_session_start(self):
         shutil.rmtree(os.path.join(self.root, "legacy"))

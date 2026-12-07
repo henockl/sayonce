@@ -113,7 +113,7 @@ def _last(rec, event):
 def _added_line(rec):
     extra = ["applies %s" % ("everywhere" if _scope(rec) == "everywhere" else "to " + _scope(rec))]
     if rec.get("check"):
-        extra.append(_check(rec))
+        extra.append(("blocked: " if rec["check"].get("escalated") else "") + _check(rec))
     if (rec.get("ends") or {}).get("text"):
         extra.append("until " + rec["ends"]["text"])
     return "%s %s. Why: %s (%s, %s; %s)" % (

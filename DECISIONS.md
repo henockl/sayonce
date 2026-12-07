@@ -657,13 +657,14 @@ The order is 9a to 9d, one phase each; replay comes later (user's decisions). Pl
   user for a one-time override. My first rehearsal answered "Yes, make that change." instead.
 - **The close (state 9)** is built on its own branch history; moments 0–8 stay on `main`.
 - **Results:** `rehearse.py`, clips 1–9, passed twice in a row.
-- **Candidates for small sayonce fixes (not made; each needs the user's go-ahead):**
-  - `sayonce changes` lists a rule added already blocked under "Added" as "forbids the command",
-    without saying it is blocked. Claude's PR description inferred it; the tool's own line doesn't
-    say so.
-  - `sayonce why` describes an always-on rule loaded at each start or resume as "loaded with a
-    matching file (turns 0, 1, 2)". It's accurate, but noisy and oddly worded for a rule that
-    applies everywhere.
+- **Two wording gaps, fixed (user's go-ahead, 2026-12-07):**
+  - `sayonce changes`: a rule added already blocked now reads "blocked: forbids the command
+    `npm test`" on its Added line. It isn't listed under Blocked too.
+  - `sayonce why`: a rule that applies everywhere reads "always on (in context all session)"
+    instead of "loaded with a matching file (turns …)". Its other events (blocked, overridden)
+    still follow. An ended rule keeps its events as they were, since it wasn't in context all
+    session. A rule with a path scope still reads "loaded with a matching file". `--json` adds
+    `always_on`.
 
 ### Still open
 
